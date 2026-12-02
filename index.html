@@ -1,0 +1,1149 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lọc mẫu quét 3D</title>
+<script>
+  // Dán Google OAuth Client ID vào đây (dạng xxxx.apps.googleusercontent.com).
+  // Để trống thì trang sẽ hỏi Client ID khi bấm "Kết nối Google Drive".
+  window.GOOGLE_CLIENT_ID = "";
+</script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<style>
+:root{
+  --bg:#f4f5f7; --panel:#fff; --line:#e3e6ea; --text:#1d232b; --muted:#6b7480;
+  --accent:#2563eb; --maybe:#d99a06; --maybe-bg:#fff6dc; --pick:#16a34a; --pick-bg:#e3f7ea;
+  --drop:#dc2626; --drop-bg:#fde6e6; --radius:10px;
+  --sel:#e8efff; --over:#eef3ff; --pend:#fbfcfe; --thumb:#eef0f3; --tag-bg:#fff1c2; --tag-fg:#8a6100; --on-text:#fff; --dash:#c6ccd4;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#14181e; --panel:#1c222a; --line:#2e3640; --text:#e7ebf0; --muted:#97a1ad; --accent:#4f86f7;
+  --maybe-bg:#3a2f10; --pick-bg:#12301d; --drop-bg:#3a1717; --sel:#22324f; --over:#1d2a44; --pend:#1a2028; --thumb:#232a33;
+  --tag-bg:#4a3b0e; --tag-fg:#ffd772; --on-text:#14181e; --dash:#3d4752; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#14181e; --panel:#1c222a; --line:#2e3640; --text:#e7ebf0; --muted:#97a1ad; --accent:#4f86f7;
+  --maybe-bg:#3a2f10; --pick-bg:#12301d; --drop-bg:#3a1717; --sel:#22324f; --over:#1d2a44; --pend:#1a2028; --thumb:#232a33;
+  --tag-bg:#4a3b0e; --tag-fg:#ffd772; --on-text:#14181e; --dash:#3d4752; color-scheme:dark}
+.dlg-back{position:fixed;inset:0;z-index:120;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:16px}
+.dlg{background:var(--panel);color:var(--text);border-radius:12px;padding:18px;max-width:380px;width:100%;box-shadow:0 10px 40px rgba(0,0,0,.35)}
+.dlg p{margin:0 0 16px}
+.dlg .row{justify-content:flex-end}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+.hidden{display:none!important}
+.app{height:100%}
+/* home: card grid */
+.home{max-width:1400px;margin:0 auto;padding-block:20px 60px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.home-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.home-head h1{font-size:22px;margin:0;flex:1;min-width:200px}
+.search{width:260px;max-width:100%;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+.syncbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:1px solid var(--line);background:var(--panel);border-radius:10px;padding:8px 12px;margin-bottom:14px;font-size:14px}
+.syncbar .stxt{flex:1;min-width:200px}
+.sdot{width:10px;height:10px;border-radius:50%;background:var(--muted);flex:none}
+.syncbar.ok .sdot{background:var(--pick)}.syncbar.busy .sdot{background:var(--accent);animation:pulse 1s infinite}.syncbar.warn .sdot{background:var(--maybe)}.syncbar.err .sdot{background:var(--drop)}
+.syncbar.off,.syncbar.warn{background:var(--maybe-bg)}.syncbar.err{background:var(--drop-bg)}
+@keyframes pulse{50%{opacity:.3}}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px}
+.chip{border:1px solid var(--line);background:var(--panel);border-radius:99px;padding:4px 12px;font-size:13px}
+.chip.on{background:var(--text);color:var(--on-text);border-color:var(--text)}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,540px),1fr));gap:24px}
+.hcard{background:var(--panel);border:2px solid var(--line);border-radius:18px;padding:20px 22px;display:flex;flex-direction:column;gap:14px;cursor:pointer;transition:box-shadow .15s,transform .15s;min-width:0}
+.hcard:hover{box-shadow:0 6px 22px rgba(0,0,0,.08);transform:translateY(-1px)}
+.hcard.maybe{background:linear-gradient(160deg,var(--maybe-bg),var(--panel) 70%);border-color:color-mix(in srgb,var(--maybe) 40%,var(--line))}
+.hcard.pick{background:linear-gradient(160deg,var(--pick-bg),var(--panel) 70%);border-color:color-mix(in srgb,var(--pick) 40%,var(--line))}
+.hcard.drop{background:linear-gradient(160deg,var(--drop-bg),var(--panel) 70%);border-color:color-mix(in srgb,var(--drop) 40%,var(--line))}
+.hc-top{display:flex;align-items:flex-start;gap:12px}
+.hc-top h2{flex:1;margin:0;font-size:20px;font-weight:800;text-transform:uppercase;letter-spacing:.01em;min-width:0;overflow-wrap:anywhere}
+.pill{border-radius:99px;padding:5px 14px;font-size:14px;font-weight:700;white-space:nowrap;border:1.5px solid var(--line);color:var(--muted);background:var(--panel)}
+.pill.maybe{background:var(--maybe-bg);color:var(--maybe);border-color:color-mix(in srgb,var(--maybe) 45%,transparent)}
+.pill.pick{background:var(--pick-bg);color:var(--pick);border-color:color-mix(in srgb,var(--pick) 45%,transparent)}
+.pill.drop{background:var(--drop-bg);color:var(--drop);border-color:color-mix(in srgb,var(--drop) 45%,transparent)}
+.hc-note{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:10px 14px;white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.hc-thumbs{display:flex;gap:8px}
+.hc-thumbs img{width:120px;height:120px;max-width:100%;object-fit:cover;border-radius:12px;border:1px solid var(--line);background:var(--thumb)}
+.hc-tags{display:flex;gap:8px;flex-wrap:wrap}
+.tg{border:1px solid var(--line);border-radius:10px;padding:4px 12px;font-size:14px;background:var(--panel);text-decoration:none;color:var(--text)}
+.tg.t3d{background:var(--sel);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 30%,transparent)}
+.tg.tlink{color:var(--accent)}
+.tg.tlink:hover{text-decoration:underline}
+.hc-foot{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:14px;margin-top:auto}
+.hc-foot .grow{flex:1}
+.hc-foot select{border:1px solid var(--line);border-radius:10px;padding:7px 10px;background:var(--panel);color:var(--text);font:inherit}
+.btn.danger-soft{color:var(--drop);background:var(--drop-bg);border-color:color-mix(in srgb,var(--drop) 25%,transparent)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.big{padding:9px 18px;font-weight:700;border-radius:10px}
+.btn{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:7px 12px;display:inline-flex;align-items:center;gap:6px;text-decoration:none;white-space:nowrap}
+.btn:hover{background:var(--bg)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.danger{color:var(--drop)}
+.btn.sm{padding:4px 9px;font-size:13px}
+/* detail */
+.main{min-height:0}
+.savebar{position:sticky;bottom:0;display:flex;gap:10px;justify-content:flex-end;padding:12px 0;background:linear-gradient(transparent,var(--bg) 35%)}
+.detail{max-width:900px;margin:0 auto;padding-block:18px 60px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.empty{height:100%;display:flex;align-items:center;justify-content:center;color:var(--muted);text-align:center;padding:30px}
+.dhead{display:flex;gap:10px;align-items:center;margin-bottom:14px}
+.name{flex:1;font-size:22px;font-weight:700;border:1px solid transparent;border-radius:8px;padding:6px 8px;background:transparent;min-width:0}
+.name:hover,.name:focus{border-color:var(--line);background:var(--panel);outline:none}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px;margin-bottom:14px}
+.card h3{margin:0 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.status-row{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.st{border:2px solid var(--line);background:var(--panel);border-radius:10px;padding:12px 6px;font-weight:700}
+.st.maybe{color:var(--maybe)}.st.pick{color:var(--pick)}.st.drop{color:var(--drop)}
+.st.maybe.on{background:var(--maybe-bg);border-color:var(--maybe)}
+.st.pick.on{background:var(--pick-bg);border-color:var(--pick)}
+.st.drop.on{background:var(--drop-bg);border-color:var(--drop)}
+textarea,.inp{width:100%;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--panel)}
+textarea{min-height:90px;resize:vertical}
+.row{display:flex;gap:8px;align-items:center}
+.drop-zone{border:2px dashed var(--dash);border-radius:10px;padding:18px;text-align:center;color:var(--muted);cursor:pointer;transition:.15s}
+.drop-zone.over{border-color:var(--accent);background:var(--over);color:var(--accent)}
+.drop-zone b{color:var(--text)}
+.kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 5px;font-size:12px;background:var(--bg)}
+.models{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
+.model{border:1px solid var(--line);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px}
+.model.pending{border-style:dashed;background:var(--pend)}
+.model .top{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.model .fn{font-weight:600;flex:1;min-width:140px;word-break:break-all}
+.model .sz{font-size:12px;color:var(--muted)}
+.zfiles{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--line);padding-top:8px}
+.zf{display:flex;align-items:center;gap:10px;padding:5px 8px;border-radius:7px;background:var(--bg)}
+.zf .zk{font-size:12px;font-weight:700;color:var(--accent);min-width:64px}
+.zf .zn{flex:1;min-width:0;overflow-wrap:anywhere;font-size:14px}
+.zx{border:0;background:transparent;color:var(--drop);font-size:15px;width:28px;height:28px;border-radius:6px}
+.zx:hover{background:var(--drop-bg)}
+.tag{font-size:11px;padding:1px 7px;border-radius:99px;background:var(--tag-bg);color:var(--tag-fg);font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;margin-bottom:10px}
+.thumb{position:relative;aspect-ratio:1;border-radius:8px;overflow:hidden;border:1px solid var(--line);background:var(--thumb);cursor:zoom-in}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.thumb .x{position:absolute;top:4px;right:4px;width:24px;height:24px;border-radius:50%;border:0;background:rgba(0,0,0,.55);color:#fff;font-size:14px;line-height:1}
+.thumb.pending{outline:2px dashed var(--maybe);outline-offset:-2px}
+.pending-bar{display:flex;gap:8px;align-items:center;justify-content:space-between;background:var(--maybe-bg);border-radius:8px;padding:8px 10px;margin-bottom:10px;flex-wrap:wrap}
+.sub{font-size:12px;color:var(--muted);margin-top:8px}
+/* modals */
+.modal{position:fixed;inset:0;z-index:50;display:flex;flex-direction:column}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1d232b;color:#fff;padding:9px 16px;border-radius:8px;z-index:99;font-size:14px;opacity:0;transition:.2s;pointer-events:none}
+.toast.show{opacity:1}
+/* viewer */
+#vModal{background:radial-gradient(ellipse at 50% 35%,#6d7c8d 0%,#3a4553 60%,#262e38 100%);color:#fff}
+.vtop{display:flex;align-items:center;gap:8px;padding:10px 12px;background:rgba(0,0,0,.25);position:relative;z-index:2}
+.vtop .t{flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vbtn{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.18);color:#fff;border-radius:8px;padding:6px 10px;font-size:14px;white-space:nowrap}
+.vbtn:hover{background:rgba(255,255,255,.22)}
+.vbtn.on{background:#fff;color:#1d232b}
+.vbtn.go{background:#16a34a;border-color:#16a34a}
+#v3d{position:absolute;inset:0;touch-action:none}
+#v3d canvas{display:block;width:100%;height:100%;outline:none}
+.vpanel{position:absolute;right:12px;top:62px;width:250px;background:rgba(20,26,33,.78);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:12px;z-index:2;max-height:calc(100% - 140px);overflow:auto}
+.vpanel h4{margin:10px 0 6px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#aab4c0}
+.vpanel h4:first-child{margin-top:0}
+.layer{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.08)}
+.layer:last-child{border-bottom:0}
+.eye{width:34px;height:30px;border-radius:7px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.12);color:#fff;font-size:15px;flex:none}
+.eye.off{opacity:.4}
+.layer .ln{flex:1;font-size:13px;min-width:0}
+.layer .ln div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.layer input[type=range]{width:100%}
+.views{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
+.views .vbtn{padding:6px 2px;font-size:13px}
+.vfoot{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;gap:8px;z-index:2}
+.vfoot .vbtn{padding:10px 18px;font-size:15px}
+.vload{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;z-index:3;background:rgba(20,26,33,.5);font-size:15px}
+.spin{width:22px;height:22px;border:3px solid rgba(255,255,255,.3);border-top-color:#fff;border-radius:50%;animation:sp 1s linear infinite;margin-right:10px}
+@keyframes sp{to{transform:rotate(360deg)}}
+.vhelp{position:absolute;left:12px;bottom:14px;font-size:12px;color:#c8d0d9;z-index:2;line-height:1.6}
+.vpanel-toggle{display:none}
+/* lightbox */
+#lb{background:rgba(12,14,18,.94);color:#fff}
+.lbstage{position:relative;flex:1;overflow:hidden;touch-action:none;cursor:grab}
+.lbstage.mag{cursor:none}
+.lbstage img{position:absolute;left:0;top:0;transform-origin:0 0;user-select:none;-webkit-user-drag:none;max-width:none}
+.lens{position:absolute;width:200px;height:200px;border-radius:50%;border:3px solid #fff;box-shadow:0 4px 20px rgba(0,0,0,.6);pointer-events:none;background-repeat:no-repeat;display:none;z-index:2}
+.lbbar{display:flex;align-items:center;gap:8px;padding:10px 12px;background:rgba(0,0,0,.4);flex-wrap:wrap;justify-content:center}
+.lbbar .pct{min-width:52px;text-align:center;font-variant-numeric:tabular-nums}
+.lbnav{position:absolute;top:50%;transform:translateY(-50%);z-index:3;width:44px;height:64px;font-size:26px}
+.lbnav.prev{left:8px}.lbnav.next{right:8px}
+@media (max-width:760px){
+  .cards{grid-template-columns:1fr}
+  .detail{padding-block:12px 60px}
+  .name{font-size:19px}
+  .vpanel{left:10px;right:10px;width:auto;top:auto;bottom:74px;max-height:45%}
+  .vpanel.collapsed{display:none}
+  .vpanel-toggle{display:inline-flex}
+  .vhelp{display:none}
+  .vfoot{bottom:12px}
+}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <section class="home" id="home">
+    <div class="home-head">
+      <h1>Lọc mẫu quét 3D</h1>
+      <input class="search" id="search" placeholder="Tìm tên bệnh nhân…">
+      <button class="btn primary big" id="addCase">＋ Thêm hồ sơ</button>
+    </div>
+    <div class="syncbar" id="syncBar"></div>
+    <div class="chips" id="chips"></div>
+    <div class="cards" id="list"></div>
+  </section>
+  <main class="main hidden" id="main"></main>
+</div>
+
+<!-- 3D viewer -->
+<div class="modal hidden" id="vModal">
+  <div class="vtop">
+    <button class="vbtn" id="vClose">✕ Đóng</button>
+    <div class="t" id="vTitle"></div>
+    <button class="vbtn vpanel-toggle" id="vPanelToggle">☰ Công cụ</button>
+    <button class="vbtn" id="vFs">⛶</button>
+  </div>
+  <div id="v3d"></div>
+  <div class="vpanel" id="vPanel">
+    <h4>Hiển thị hàm</h4>
+    <div id="vLayers"></div>
+    <h4>Góc nhìn</h4>
+    <div class="views">
+      <button class="vbtn" data-view="front">Trước</button>
+      <button class="vbtn" data-view="top">Trên ↓</button>
+      <button class="vbtn" data-view="back">Sau</button>
+      <button class="vbtn" data-view="left">Trái</button>
+      <button class="vbtn" data-view="bottom">Dưới ↑</button>
+      <button class="vbtn" data-view="right">Phải</button>
+    </div>
+    <div class="views" style="margin-top:5px;grid-template-columns:1fr 1fr">
+      <button class="vbtn" id="vZoomIn">＋ Phóng to</button>
+      <button class="vbtn" id="vZoomOut">－ Thu nhỏ</button>
+    </div>
+    <button class="vbtn" id="vFit" style="width:100%;margin-top:5px">⟲ Vừa khung</button>
+    <div id="vOpenWrap">
+      <h4>Mở khớp cắn</h4>
+      <input type="range" id="vOpen" min="0" max="100" value="0" style="width:100%">
+    </div>
+    <h4>Màu &amp; hướng mẫu</h4>
+    <button class="vbtn on" id="vColor" style="width:100%">🎨 Màu thật</button>
+    <div class="views" style="margin-top:5px">
+      <button class="vbtn" data-rot="x">Xoay X</button>
+      <button class="vbtn" data-rot="y">Xoay Y</button>
+      <button class="vbtn" data-rot="z">Xoay Z</button>
+    </div>
+    <div style="font-size:11px;color:#aab4c0;margin-top:6px">Nếu mẫu bị nằm sai hướng, bấm Xoay để chỉnh. Hướng được lưu cùng mẫu.</div>
+  </div>
+  <div class="vhelp">Chuột trái: xoay · Chuột phải: di chuyển · Lăn chuột: phóng to/thu nhỏ<br>Điện thoại: 1 ngón xoay · 2 ngón chụm/kéo</div>
+  <div class="vfoot" id="vFoot"></div>
+  <div class="vload hidden" id="vLoad"><div class="spin"></div><span id="vLoadTxt">Đang tải…</span></div>
+</div>
+
+<!-- image lightbox -->
+<div class="modal hidden" id="lb">
+  <div class="lbbar">
+    <button class="vbtn" id="lbClose">✕ Đóng</button>
+    <span id="lbCount" style="flex:1;text-align:center;min-width:60px"></span>
+    <span id="lbTools" style="display:flex;gap:6px;align-items:center">
+      <button class="vbtn" id="lbOut">－</button>
+      <span class="pct" id="lbPct">100%</span>
+      <button class="vbtn" id="lbIn">＋</button>
+      <button class="vbtn" id="lbFit">Vừa khung</button>
+      <button class="vbtn" id="lbMag">🔍 Kính lúp</button>
+    </span>
+  </div>
+  <div class="lbstage" id="lbStage">
+    <img id="lbImg" alt="">
+    <div class="lens" id="lens"></div>
+    <button class="vbtn lbnav prev" id="lbPrev">‹</button>
+    <button class="vbtn lbnav next" id="lbNext">›</button>
+  </div>
+  <div class="lbbar hidden" id="lbPend">
+    <button class="vbtn" id="lbDiscard">Bỏ ảnh này</button>
+    <button class="vbtn go" id="lbSave">✓ Lưu tất cả ảnh chờ</button>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<input type="file" id="fileImg" accept="image/*" multiple hidden>
+<input type="file" id="file3d" accept=".zip,.stl,.ply,.obj,.mtl,.png,.jpg,.jpeg" multiple hidden>
+<input type="file" id="file3dAdd" accept=".stl,.ply,.obj" multiple hidden>
+
+<script type="module">
+import * as THREE from 'three';
+import { TrackballControls } from 'three/addons/controls/TrackballControls.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+
+const $ = (s, el = document) => el.querySelector(s);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtSize = b => b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+const STATUS = { maybe: 'Phân vân', pick: 'Chọn', drop: 'Loại bỏ' };
+function ask(msg, ok = "Xóa") {
+  return new Promise(res => {
+    const d = document.createElement("div"); d.className = "dlg-back";
+    d.innerHTML = `<div class="dlg" role="dialog"><p>${esc(msg)}</p><div class="row"><button class="btn" data-a="0">Hủy</button><button class="btn primary" data-a="1" style="background:var(--drop);border-color:var(--drop)">${ok}</button></div></div>`;
+    d.onclick = e => { const b = e.target.closest("[data-a]"); if (b || e.target === d) { d.remove(); res(b?.dataset.a === "1"); } };
+    document.body.appendChild(d); d.querySelector("[data-a=\"1\"]").focus();
+  });
+}
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2200); }
+
+/* ---------------- bộ nhớ trên máy (bản đệm) ---------------- */
+const db = await new Promise((res, rej) => {
+  const r = indexedDB.open("loc-mau-3d", 2);
+  r.onupgradeneeded = e => { const d = r.result; if (e.oldVersion < 1) { d.createObjectStore("cases", { keyPath: "id" }); d.createObjectStore("blobs"); } if (e.oldVersion < 2) d.createObjectStore("meta"); };
+  r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+});
+function idb(store, mode, fn) {
+  return new Promise((res, rej) => {
+    const t = db.transaction(store, mode); const req = fn(t.objectStore(store));
+    t.oncomplete = () => res(req?.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+  });
+}
+const Store = {
+  allCases: () => idb('cases', 'readonly', s => s.getAll()),
+  putCase: c => idb('cases', 'readwrite', s => s.put(c)),
+  delCase: id => idb('cases', 'readwrite', s => s.delete(id)),
+  putBlob: (k, b) => idb('blobs', 'readwrite', s => s.put(b, k)),
+  getBlob: k => idb('blobs', 'readonly', s => s.get(k)),
+  delBlob: k => idb('blobs', 'readwrite', s => s.delete(k)),
+};
+navigator.storage?.persist?.();
+
+/* ---------------- state ---------------- */
+// Thứ tự cố định: hồ sơ thêm trước đứng trước, sửa không làm đổi vị trí
+let cases = (await Store.allCases()).sort((a, b) => a.createdAt - b.createdAt);
+let currentId = null, filter = 'all', search = '';
+let pendingImgs = [], pendingModels = [];
+const urlCache = new Map();
+async function blobUrl(key) {
+  if (urlCache.has(key)) return urlCache.get(key);
+  const b = await fetchBlob(key).catch(() => null); if (!b) return "";
+  const u = URL.createObjectURL(b); urlCache.set(key, u); return u;
+}
+const cur = () => cases.find(c => c.id === currentId);
+async function save(c) { c.updatedAt = Date.now(); await Store.putCase(c); renderList(); Sync.schedule(); }
+
+/* ---------------- Google Drive sync ---------------- */
+// Mọi dữ liệu nằm trong thư mục "Lọc mẫu quét 3D" trên Drive: data.json (thông tin hồ sơ)
+// và mỗi hồ sơ một thư mục con chứa zip gốc, file 3D thêm và ảnh. Máy này giữ bản đệm để mở nhanh.
+const DRIVE = 'https://www.googleapis.com/drive/v3', UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
+const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const Meta = {
+  get: async k => (await idb('meta', 'readonly', s => s.get(k))),
+  set: (k, v) => idb('meta', 'readwrite', s => s.put(v, k)),
+};
+const blobRefs = () => cases.flatMap(c => [...c.images, ...c.models, ...c.models.flatMap(m => m.extras || [])]);
+async function fetchBlob(key) {
+  const local = await Store.getBlob(key); if (local) return local;
+  const ref = blobRefs().find(r => r.key === key);
+  if (!ref?.driveId) return null;
+  if (!Sync.token) { toast('File này nằm trên Drive. Hãy bấm “Kết nối Google Drive” trước'); return null; }
+  const r = await Sync.api(`${DRIVE}/files/${ref.driveId}?alt=media`);
+  const b = await r.blob(); await Store.putBlob(key, b); return b;
+}
+async function dropBlob(ref) {
+  if (!ref) return;
+  if (ref.key) await Store.delBlob(ref.key);
+  if (ref.driveId) { const q = (await Meta.get('trash')) || []; q.push(ref.driveId); await Meta.set('trash', q); }
+  if (ref.key && urlCache.has(ref.key)) { URL.revokeObjectURL(urlCache.get(ref.key)); urlCache.delete(ref.key); }
+}
+async function markDeleted(id) { const d = (await Meta.get('deleted')) || {}; d[id] = Date.now(); await Meta.set('deleted', d); }
+
+const Sync = {
+  token: null, exp: 0, email: localStorage.getItem('gEmail') || '', rootId: null, dataId: null,
+  busy: false, again: false, timer: null, state: 'off', detail: '',
+  clientId() { return (window.GOOGLE_CLIENT_ID || localStorage.getItem('gClientId') || '').trim(); },
+  setState(state, detail = '') { this.state = state; this.detail = detail; renderSyncBar(); },
+  connect() {
+    const cid = this.clientId();
+    if (!cid) return openSetup();
+    if (!window.google?.accounts?.oauth2) return toast('Chưa tải xong thư viện Google, thử lại sau vài giây');
+    const tc = google.accounts.oauth2.initTokenClient({
+      client_id: cid, scope: SCOPE, login_hint: this.email || undefined,
+      callback: async r => {
+        if (r.error) return this.setState('error', 'Không đăng nhập được: ' + r.error);
+        this.token = r.access_token; this.exp = Date.now() + (r.expires_in - 120) * 1000;
+        try {
+          const me = await (await this.api(`${DRIVE}/about?fields=user(emailAddress)`)).json();
+          this.email = me.user.emailAddress; localStorage.setItem('gEmail', this.email);
+        } catch {}
+        this.rootId = null; this.dataId = null; this.run();
+        clearInterval(this.timer); this.timer = setInterval(() => this.run(), 60000);
+      },
+      error_callback: e => this.setState('error', e?.type === 'popup_closed' ? 'Bạn đã đóng cửa sổ đăng nhập' : 'Không mở được cửa sổ đăng nhập Google'),
+    });
+    tc.requestAccessToken({ prompt: this.email ? '' : 'select_account' });
+  },
+  disconnect() {
+    if (this.token) google.accounts.oauth2.revoke(this.token, () => {});
+    this.token = null; clearInterval(this.timer); this.setState('off');
+  },
+  async api(url, opts = {}) {
+    if (!this.token || Date.now() > this.exp) { this.token = null; this.setState('expired'); throw new Error('expired'); }
+    const r = await fetch(url, { ...opts, headers: { Authorization: 'Bearer ' + this.token, ...(opts.headers || {}) } });
+    if (r.status === 401) { this.token = null; this.setState('expired'); throw new Error('expired'); }
+    if (!r.ok) throw new Error(`Drive báo lỗi ${r.status}: ${(await r.text()).slice(0, 200)}`);
+    return r;
+  },
+  async find(q) {
+    const r = await this.api(`${DRIVE}/files?q=${encodeURIComponent(q + ' and trashed=false')}&fields=files(id,name)&spaces=drive`);
+    return (await r.json()).files[0]?.id || null;
+  },
+  async folder(name, parent, props) {
+    const r = await this.api(`${DRIVE}/files?fields=id`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder', parents: parent ? [parent] : undefined, appProperties: props }),
+    });
+    return (await r.json()).id;
+  },
+  async ensureRoot() {
+    if (this.rootId) return this.rootId;
+    this.rootId = await this.find("appProperties has { key='locmau3d' and value='root' }")
+      || await this.folder('Lọc mẫu quét 3D', null, { locmau3d: 'root' });
+    return this.rootId;
+  },
+  async readData() {
+    this.dataId = this.dataId || await this.find(`'${this.rootId}' in parents and name='data.json'`);
+    if (!this.dataId) return { cases: [], deleted: {} };
+    return await (await this.api(`${DRIVE}/files/${this.dataId}?alt=media`)).json();
+  },
+  async writeData(obj) {
+    const body = JSON.stringify(obj);
+    if (this.dataId) {
+      await this.api(`${UPLOAD}/files/${this.dataId}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body });
+    } else {
+      const fd = new FormData();
+      fd.append('metadata', new Blob([JSON.stringify({ name: 'data.json', parents: [this.rootId], mimeType: 'application/json' })], { type: 'application/json' }));
+      fd.append('file', new Blob([body], { type: 'application/json' }));
+      this.dataId = (await (await this.api(`${UPLOAD}/files?uploadType=multipart&fields=id`, { method: 'POST', body: fd })).json()).id;
+    }
+  },
+  async upload(blob, name, parent, onPct) {
+    const init = await this.api(`${UPLOAD}/files?uploadType=resumable&fields=id`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Upload-Content-Type': blob.type || 'application/octet-stream' },
+      body: JSON.stringify({ name, parents: [parent] }),
+    });
+    const loc = init.headers.get('Location');
+    const CH = 8 * 1024 * 1024; let off = 0;
+    if (!blob.size) return (await (await fetch(loc, { method: 'PUT', body: blob })).json()).id;
+    while (off < blob.size) {
+      const end = Math.min(off + CH, blob.size);
+      const r = await fetch(loc, { method: 'PUT', headers: { 'Content-Range': `bytes ${off}-${end - 1}/${blob.size}` }, body: blob.slice(off, end) });
+      if (r.status === 308) { const rg = r.headers.get('Range'); off = rg ? +rg.split('-')[1] + 1 : end; onPct?.(off / blob.size); continue; }
+      if (!r.ok) throw new Error('Tải lên bị lỗi ' + r.status);
+      onPct?.(1); return (await r.json()).id;
+    }
+  },
+  async caseFolder(c) {
+    if (!c.folderId) { c.folderId = await this.folder(folderName(c), this.rootId, { locmau3d: 'case' }); c._folderName = folderName(c); }
+    else if (c._folderName !== folderName(c)) {
+      await this.api(`${DRIVE}/files/${c.folderId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: folderName(c) }) });
+      c._folderName = folderName(c);
+    }
+    return c.folderId;
+  },
+  schedule() { if (!this.token) return; clearTimeout(this._s); this._s = setTimeout(() => this.run(), 1500); },
+  async run() {
+    if (!this.token) return;
+    if (this.busy) { this.again = true; return; }
+    this.busy = true; this.setState('syncing', 'Đang đồng bộ…');
+    try {
+      await this.ensureRoot();
+      const remote = await this.readData();
+      // gộp: bản nào sửa sau thì thắng; hồ sơ đang mở trên máy này giữ bản của máy này
+      const deleted = { ...(remote.deleted || {}), ...((await Meta.get('deleted')) || {}) };
+      await Meta.set('deleted', deleted);
+      const byId = new Map(cases.map(c => [c.id, c]));
+      let changed = false;
+      for (const rc of remote.cases || []) {
+        if (deleted[rc.id]) continue;
+        const lc = byId.get(rc.id);
+        if (!lc || (rc.updatedAt > (lc.updatedAt || 0) && rc.id !== currentId)) {
+          if (lc) for (const r of [...lc.images, ...lc.models]) if (!JSON.stringify(rc).includes(r.key)) await Store.delBlob(r.key);
+          byId.set(rc.id, rc); await Store.putCase(rc); changed = true;
+        }
+      }
+      for (const id of Object.keys(deleted)) if (byId.has(id)) {
+        const c = byId.get(id); byId.delete(id); await Store.delCase(id); changed = true;
+        for (const r of [...c.images, ...c.models, ...c.models.flatMap(m => m.extras || [])]) await Store.delBlob(r.key);
+      }
+      cases = [...byId.values()].sort((a, b) => a.createdAt - b.createdAt);
+      if (currentId && !byId.has(currentId)) openCase(null);
+      if (changed) renderList();
+      // tải lên các file chưa có trên Drive
+      const todo = [];
+      for (const c of cases) for (const r of [...c.models, ...c.models.flatMap(m => m.extras || []), ...c.images]) if (!r.driveId) todo.push([c, r]);
+      let n = 0;
+      for (const [c, r] of todo) {
+        n++;
+        const b = await Store.getBlob(r.key); if (!b) continue;
+        const label = r.name || 'ảnh';
+        const parent = await this.caseFolder(c);
+        r.driveId = await this.upload(b, r.name || `anh-${r.id}.png`, parent, p => this.setState('syncing', `Đang tải lên ${n}/${todo.length}: ${label} ${Math.round(p * 100)}%`));
+        await Store.putCase(c);
+        await this.writeData({ app: 'locmau3d', v: 1, savedAt: Date.now(), deleted, cases: cases.map(strip) });
+      }
+      for (const c of cases) if (c.folderId) await this.caseFolder(c);
+      await this.writeData({ app: 'locmau3d', v: 1, savedAt: Date.now(), deleted, cases: cases.map(strip) });
+      // chuyển file đã xóa vào Thùng rác của Drive (khôi phục được trong 30 ngày)
+      const trash = (await Meta.get('trash')) || [];
+      while (trash.length) {
+        const id = trash[0];
+        await this.api(`${DRIVE}/files/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"trashed":true}' }).catch(() => {});
+        trash.shift(); await Meta.set('trash', trash);
+      }
+      for (const [id, ts] of Object.entries(deleted)) {
+        const rc = (remote.cases || []).find(x => x.id === id);
+        if (rc?.folderId && !rc._trashed) await this.api(`${DRIVE}/files/${rc.folderId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"trashed":true}' }).catch(() => {});
+      }
+      localStorage.setItem('gLastSync', Date.now());
+      this.setState('ok');
+    } catch (e) {
+      console.error(e);
+      if (e.message !== 'expired') this.setState('error', e.message);
+    }
+    this.busy = false;
+    if (this.again) { this.again = false; this.run(); }
+  },
+};
+const folderName = c => `${(c.name || 'Chưa có tên').replace(/[\/\\]/g, '-')} · ${c.id.slice(-4)}`;
+const strip = c => JSON.parse(JSON.stringify(c, (k, v) => (k.startsWith('_') ? undefined : v)));
+
+function renderSyncBar() {
+  const el = $('#syncBar'); if (!el) return;
+  const s = Sync.state, last = +localStorage.getItem('gLastSync') || 0;
+  const t = last ? new Date(last).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '';
+  const map = {
+    off: ['off', 'Chưa kết nối Drive: dữ liệu chỉ nằm trên máy này', `<button class="btn primary sm" data-sync="connect">Kết nối Google Drive</button>`],
+    expired: ['warn', 'Phiên Google đã hết hạn', `<button class="btn primary sm" data-sync="connect">Kết nối lại</button>`],
+    syncing: ['busy', Sync.detail, ''],
+    ok: ['ok', `Đã đồng bộ với Drive${Sync.email ? ' (' + esc(Sync.email) + ')' : ''}${t ? ' lúc ' + t : ''}`, `<button class="btn sm" data-sync="run">Đồng bộ ngay</button><button class="btn sm" data-sync="out">Ngắt kết nối</button>`],
+    error: ['err', 'Lỗi đồng bộ: ' + esc(Sync.detail), `<button class="btn sm" data-sync="run">Thử lại</button>`],
+  }[s];
+  el.className = 'syncbar ' + map[0];
+  el.innerHTML = `<span class="sdot"></span><span class="stxt">${map[1]}</span>${map[2]}<button class="btn sm" data-sync="backup" title="Tải bản sao lưu thông tin hồ sơ về máy">Sao lưu</button>`;
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-sync]'); if (!b) return;
+  const a = b.dataset.sync;
+  if (a === 'connect') Sync.connect();
+  if (a === 'run') Sync.run();
+  if (a === 'out') Sync.disconnect();
+  if (a === 'backup') {
+    const blob = new Blob([JSON.stringify({ app: 'locmau3d', exportedAt: new Date().toISOString(), cases: cases.map(strip) }, null, 2)], { type: 'application/json' });
+    const a2 = document.createElement('a'); a2.href = URL.createObjectURL(blob);
+    a2.download = `sao-luu-ho-so-${new Date().toISOString().slice(0, 10)}.json`; a2.click();
+    toast('Đã tải bản sao lưu thông tin. File 3D và ảnh gốc nằm trong Drive');
+  }
+});
+addEventListener('focus', () => Sync.schedule());
+function openSetup() {
+  const d = document.createElement('div'); d.className = 'dlg-back';
+  d.innerHTML = `<div class="dlg" style="max-width:480px"><p><b>Nhập Google Client ID</b><br><span class="sub">Lấy ở Google Cloud Console → APIs &amp; Services → Credentials. Dạng: 1234…apps.googleusercontent.com</span></p>
+    <input class="inp" id="cidInp" placeholder="xxxx.apps.googleusercontent.com" value="${esc(Sync.clientId())}">
+    <div class="row" style="margin-top:14px"><button class="btn" data-a="0">Hủy</button><button class="btn primary" data-a="1">Lưu và kết nối</button></div></div>`;
+  d.onclick = e => {
+    const b = e.target.closest('[data-a]'); if (!b && e.target !== d) return;
+    if (b?.dataset.a === '1') { localStorage.setItem('gClientId', $('#cidInp', d).value.trim()); d.remove(); Sync.connect(); } else d.remove();
+  };
+  document.body.appendChild(d); $('#cidInp', d).focus();
+}
+
+/* ---------------- home (card grid) ---------------- */
+const PILL = { maybe: 'Đang phân vân', pick: 'Đã chọn', drop: 'Đã loại bỏ' };
+const layerCount = c => c.models.reduce((s, m) => s + (m.layers || 1), 0);
+function renderChips() {
+  const n = k => k === 'all' ? cases.length : k === 'none' ? cases.filter(c => !c.status).length : cases.filter(c => c.status === k).length;
+  const defs = [['all', 'Tất cả'], ['pick', 'Chọn'], ['maybe', 'Phân vân'], ['drop', 'Loại bỏ'], ['none', 'Chưa đánh giá']];
+  $('#chips').innerHTML = defs.map(([k, l]) => `<button class="chip ${filter === k ? 'on' : ''}" data-f="${k}">${l} ${n(k)}</button>`).join('');
+}
+function renderList() {
+  renderChips();
+  const q = search.trim().toLowerCase();
+  const rows = cases.filter(c => (filter === 'all' || (filter === 'none' ? !c.status : c.status === filter)) && (!q || (c.name || '').toLowerCase().includes(q)));
+  $('#list').innerHTML = rows.length ? rows.map(c => {
+    const n3d = layerCount(c);
+    return `<div class="hcard ${c.status || ''}" data-id="${c.id}">
+      <div class="hc-top"><h2>${esc(c.name) || '(chưa có tên)'}</h2><span class="pill ${c.status || ''}">${PILL[c.status] || 'Chưa đánh giá'}</span></div>
+      ${c.note ? `<div class="hc-note">${esc(c.note)}</div>` : ''}
+      ${c.images.length ? `<div class="hc-thumbs">${c.images.slice(0, 3).map(im => `<img data-key="${im.key}" alt="">`).join('')}</div>` : ''}
+      <div class="hc-tags"><span class="tg">${c.images.length} ảnh</span><span class="tg t3d">${n3d} lớp 3D</span>
+        ${c.link ? `<a class="tg tlink" href="${esc(c.link)}" target="_blank" rel="noopener">Medit Link ↗</a>` : ''}</div>
+      <div class="hc-foot">
+        <button class="btn primary big" data-act="3d" ${c.models.length ? '' : 'disabled'}>Mở Scan 3D (${n3d})</button>
+        <span class="grow"></span>
+        <select data-act="st" aria-label="Đánh giá">
+          <option value="" ${!c.status ? 'selected' : ''}>Chưa đánh giá</option>
+          ${Object.entries(STATUS).map(([k, l]) => `<option value="${k}" ${c.status === k ? 'selected' : ''}>${l}</option>`).join('')}
+        </select>
+        <button class="btn big" data-act="edit">Sửa</button>
+        <button class="btn big danger-soft" data-act="del">Xóa</button>
+      </div>
+    </div>`;
+  }).join('') : `<div class="empty" style="grid-column:1/-1;padding:60px 10px">${cases.length ? 'Không có hồ sơ phù hợp' : 'Chưa có hồ sơ nào.<br>Bấm “Thêm hồ sơ” để bắt đầu.'}</div>`;
+  $('#list').querySelectorAll('img[data-key]').forEach(async img => { img.src = await blobUrl(img.dataset.key); });
+}
+$('#chips').onclick = e => { const b = e.target.closest('[data-f]'); if (b) { filter = b.dataset.f; renderList(); } };
+$('#search').oninput = e => { search = e.target.value; renderList(); };
+$('#list').onclick = async e => {
+  const card = e.target.closest('.hcard'); if (!card) return;
+  const c = cases.find(x => x.id === card.dataset.id);
+  if (e.target.closest('a, select')) return;
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  if (act === '3d') return openViewer({ name: c.name || 'Mẫu 3D', models: c.models, caseRef: c }, 'case');
+  if (act === 'del') return deleteCase(c);
+  openCase(c.id);
+};
+$('#list').onchange = async e => {
+  const sel = e.target.closest('select[data-act="st"]'); if (!sel) return;
+  const c = cases.find(x => x.id === sel.closest('.hcard').dataset.id);
+  c.status = sel.value || null; await save(c); toast('Đã đổi đánh giá: ' + (PILL[c.status] || 'Chưa đánh giá'));
+};
+$('#addCase').onclick = async () => {
+  const c = { id: uid(), name: '', status: null, note: '', link: '', images: [], models: [], createdAt: Date.now() };
+  cases.push(c); await save(c); openCase(c.id); setTimeout(() => $('#cName')?.focus(), 50);
+};
+async function deleteCase(c) {
+  if (!await ask(`Xóa hồ sơ "${c.name || '(chưa có tên)'}" cùng toàn bộ ảnh và mẫu 3D? Không thể hoàn tác.`)) return false;
+  for (const i of c.images) await Store.delBlob(i.key);
+  for (const m of c.models) { await Store.delBlob(m.key); for (const x of m.extras || []) await Store.delBlob(x.key); }
+  await Store.delCase(c.id); await markDeleted(c.id); Sync.schedule(); cases = cases.filter(x => x.id !== c.id);
+  if (currentId === c.id) openCase(null); else renderList();
+  toast('Đã xóa hồ sơ'); return true;
+}
+
+function openCase(id) {
+  if (id !== currentId) { pendingImgs.forEach(p => URL.revokeObjectURL(p.url)); pendingImgs = []; pendingModels = []; }
+  currentId = id;
+  $('#home').classList.toggle('hidden', !!id); $('#main').classList.toggle('hidden', !id);
+  renderList(); renderDetail(); scrollTo(0, 0);
+}
+async function saveAndClose() {
+  const c = cur(); if (!c) return;
+  for (const p of pendingModels.slice()) await savePendingModel(p, true);
+  if (pendingImgs.length) await savePendingImgs();
+  await save(c); openCase(null); toast('Đã lưu hồ sơ');
+}
+addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || $('#main').classList.contains('hidden')) return;
+  if (!$('#vModal').classList.contains('hidden') || !$('#lb').classList.contains('hidden') || document.querySelector('.dlg-back')) return;
+  const t = e.target;
+  if (t.tagName === 'TEXTAREA' && !(e.ctrlKey || e.metaKey)) return;
+  if (t.tagName === 'BUTTON' || t.tagName === 'A') return;
+  e.preventDefault(); saveAndClose();
+});
+
+/* ---------------- detail ---------------- */
+async function renderDetail() {
+  const c = cur(); const main = $('#main');
+  if (!c) { main.innerHTML = ''; return; }
+  main.innerHTML = `<div class="detail">
+    <div class="dhead">
+      <button class="btn" id="cBack">← Danh sách</button>
+      <input class="name" id="cName" placeholder="Tên bệnh nhân" value="${esc(c.name)}">
+      <button class="btn danger sm" id="cDel">Xóa hồ sơ</button>
+      <button class="btn primary big" id="cSave">✓ Lưu hồ sơ</button>
+    </div>
+    <section class="card"><h3>Đánh giá</h3>
+      <div class="status-row">${Object.entries(STATUS).map(([k, l]) => `<button class="st ${k} ${c.status === k ? 'on' : ''}" data-st="${k}">${l}</button>`).join('')}</div>
+    </section>
+    <section class="card"><h3>Mẫu 3D</h3>
+      <div class="models" id="mList"></div>
+      <div class="drop-zone" id="dz3d"><b>Kéo thả file .zip</b> tải từ Medit Link vào đây<br>hoặc bấm để chọn file (zip, stl, ply, obj)</div>
+    </section>
+    <section class="card"><h3>Ảnh</h3>
+      <div id="pendImgBar"></div>
+      <div class="grid" id="imgGrid"></div>
+      <div class="drop-zone" id="dzImg"><b>Kéo thả ảnh</b>, dán bằng <span class="kbd">Ctrl/⌘</span>+<span class="kbd">V</span>, hoặc bấm để chọn ảnh</div>
+    </section>
+    <section class="card"><h3>Ghi chú</h3><textarea id="cNote" placeholder="Ghi chú cho hồ sơ này…">${esc(c.note)}</textarea></section>
+    <section class="card"><h3>Link Medit Link</h3>
+      <div class="row"><input class="inp" id="cLink" type="url" placeholder="Dán link Medit Link…" value="${esc(c.link)}">
+      <a class="btn ${c.link ? '' : 'hidden'}" id="cLinkOpen" href="${esc(c.link)}" target="_blank" rel="noopener">Mở ↗</a></div>
+    </section>
+    <div class="savebar"><span class="sub" style="margin:0;align-self:center">Nhấn <span class="kbd">Enter</span> để lưu</span><button class="btn primary big" id="cSave2">✓ Lưu hồ sơ</button></div>
+  </div>`;
+  let tName, tNote, tLink;
+  $('#cBack').onclick = () => saveAndClose();
+  $('#cSave').onclick = $('#cSave2').onclick = () => saveAndClose();
+  $('#cName').oninput = e => { c.name = e.target.value; clearTimeout(tName); tName = setTimeout(() => save(c), 300); };
+  $('#cNote').oninput = e => { c.note = e.target.value; clearTimeout(tNote); tNote = setTimeout(() => save(c), 400); };
+  $('#cLink').oninput = e => {
+    c.link = e.target.value.trim(); const a = $('#cLinkOpen'); a.href = c.link; a.classList.toggle('hidden', !c.link);
+    clearTimeout(tLink); tLink = setTimeout(() => save(c), 400);
+  };
+  $('#cDel').onclick = () => deleteCase(c);
+  $('.status-row').onclick = async e => {
+    const b = e.target.closest('[data-st]'); if (!b) return;
+    c.status = c.status === b.dataset.st ? null : b.dataset.st;
+    document.querySelectorAll('.st').forEach(x => x.classList.toggle('on', x.dataset.st === c.status)); await save(c);
+  };
+  setupDrop($('#dz3d'), $('#file3d'), add3dFiles);
+  setupDrop($('#dzImg'), $('#fileImg'), addImageFiles);
+  renderModels(); renderImages();
+}
+
+function setupDrop(zone, input, handler) {
+  zone.onclick = () => { input.value = ''; input.onchange = () => handler([...input.files]); input.click(); };
+  zone.ondragover = e => { e.preventDefault(); zone.classList.add('over'); };
+  zone.ondragleave = () => zone.classList.remove('over');
+  zone.ondrop = e => { e.preventDefault(); zone.classList.remove('over'); handler([...e.dataTransfer.files]); };
+}
+
+/* ---------------- 3D files ---------------- */
+const is3d = n => /\.(stl|ply|obj)$/i.test(n);
+const baseName = n => n.split('/').pop();
+async function listZip(blob) {
+  const z = await JSZip.loadAsync(blob);
+  return Object.values(z.files).filter(f => !f.dir && is3d(f.name) && !/(^|\/)(__MACOSX|\.)/.test(f.name))
+    .map(f => ({ name: f.name, size: f._data?.uncompressedSize || 0 }));
+}
+const activeFiles = m => [
+  ...(m.entries || []).filter(e => !(m.exclude || []).includes(e.name)).map(e => ({ ...e, src: 'zip' })),
+  ...(m.extras || []).map(x => ({ name: x.name, size: x.size, src: 'extra', id: x.id })),
+];
+const setLayers = m => { m.layers = activeFiles(m).length; };
+async function add3dFiles(files) {
+  const zips = files.filter(f => /\.zip$/i.test(f.name));
+  const loose = files.filter(f => !/\.zip$/i.test(f.name) && /\.(stl|ply|obj|mtl|png|jpe?g)$/i.test(f.name));
+  if (!zips.length && !loose.length) return toast('Chỉ nhận file zip, stl, ply, obj');
+  const add = async (name, blob) => {
+    try { pendingModels.push({ id: uid(), name, blob, rot: null, entries: await listZip(blob), exclude: [], extras: [] }); }
+    catch { toast(`Không đọc được file ${name}`); }
+  };
+  for (const z of zips) await add(z.name, z);
+  if (loose.some(f => is3d(f.name))) {
+    const zip = new JSZip(); loose.forEach(f => zip.file(f.name, f));
+    const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+    await add(loose.find(f => is3d(f.name)).name.replace(/\.[^.]+$/, '') + '.zip', blob);
+  }
+  renderModels(); toast('Đã thêm. Bấm “Xem trước 3D” để kiểm tra');
+}
+function fileRows(m) {
+  const files = activeFiles(m), nEx = (m.exclude || []).length;
+  return `<div class="zfiles">
+    ${files.length ? files.map(f => `<div class="zf">
+      <span class="zk">${JAW_LABEL[jawKind(f.name)] || 'File 3D'}</span>
+      <span class="zn">${esc(baseName(f.name))}${f.src === 'extra' ? ' <span class="tag">thêm</span>' : ''}</span>
+      <span class="sz">${f.size ? fmtSize(f.size) : ''}</span>
+      <button class="zx" title="Xóa file này" data-act="rmf" data-src="${f.src}" data-key="${esc(f.src === 'zip' ? f.name : f.id)}">✕</button>
+    </div>`).join('') : '<div class="sub" style="margin:0">Không còn file 3D nào được chọn.</div>'}
+    <div class="row" style="flex-wrap:wrap">
+      <button class="btn sm" data-act="addf">＋ Thêm file 3D</button>
+      ${nEx ? `<button class="btn sm" data-act="restore">↺ Khôi phục ${nEx} file đã xóa</button>` : ''}
+    </div>
+  </div>`;
+}
+const fileAdd = $('#file3dAdd');
+function renderModels() {
+  const c = cur(); if (!c) return;
+  for (const m of c.models) if (!m.entries && !m._listing) {
+    m._listing = true;
+    fetchBlob(m.key).then(listZip).then(en => { m.entries = en; m.exclude = m.exclude || []; m.extras = m.extras || []; setLayers(m); return save(c); }).then(renderModels).catch(() => {});
+  }
+  const saved = c.models.map(m => `<div class="model" data-mid="${m.id}">
+      <div class="top"><span class="fn">${esc(m.name)}</span><span class="sz">${fmtSize(m.size)}</span>
+      <button class="btn primary sm" data-act="view">Xem 3D</button><button class="btn sm danger" data-act="del">Xóa</button></div>
+      ${m.entries ? fileRows(m) : '<div class="sub" style="margin:0">Đang đọc danh sách file…</div>'}
+      <input class="inp" data-act="note" placeholder="Ghi chú cho file này…" value="${esc(m.note)}">
+    </div>`).join('');
+  const pend = pendingModels.map(p => `<div class="model pending" data-pid="${p.id}">
+      <div class="top"><span class="tag">CHƯA LƯU</span><span class="fn">${esc(p.name)}</span><span class="sz">${fmtSize(p.blob.size)}</span>
+      <button class="btn primary sm" data-act="preview">Xem trước 3D</button><button class="btn sm" data-act="save">Lưu</button><button class="btn sm danger" data-act="discard">Bỏ</button></div>
+      ${fileRows(p)}
+    </div>`).join('');
+  const el = $('#mList'); el.innerHTML = saved + pend;
+  el.onclick = async e => {
+    const b = e.target.closest('[data-act]'); if (!b || b.dataset.act === 'note') return;
+    const mid = b.closest('[data-mid]')?.dataset.mid, pid = b.closest('[data-pid]')?.dataset.pid;
+    const m = c.models.find(x => x.id === mid), p = pendingModels.find(x => x.id === pid);
+    const t = m || p, act = b.dataset.act;
+    if (act === 'view') openViewer(m, 'saved');
+    if (act === 'del' && await ask(`Xóa mẫu 3D "${m.name}"?`)) {
+      await dropBlob(m); for (const x of m.extras || []) await dropBlob(x);
+      c.models = c.models.filter(x => x !== m); await save(c); renderModels();
+    }
+    if (act === 'preview') openViewer(p, 'preview');
+    if (act === 'save') await savePendingModel(p);
+    if (act === 'discard') { pendingModels = pendingModels.filter(x => x !== p); renderModels(); }
+    if (act === 'rmf') {
+      if (b.dataset.src === 'zip') t.exclude = [...(t.exclude || []), b.dataset.key];
+      else {
+        const x = t.extras.find(x => x.id === b.dataset.key); t.extras = t.extras.filter(y => y !== x);
+        if (m) await dropBlob(x);
+      }
+      if (m) { setLayers(m); await save(c); } renderModels();
+    }
+    if (act === 'restore') { t.exclude = []; if (m) { setLayers(m); await save(c); } renderModels(); }
+    if (act === 'addf') {
+      fileAdd.value = '';
+      fileAdd.onchange = async () => {
+        for (const f of [...fileAdd.files].filter(f => is3d(f.name))) {
+          const x = { id: uid(), name: f.name, size: f.size };
+          if (m) { x.key = 'x_' + x.id; await Store.putBlob(x.key, f); } else x.blob = f;
+          t.extras = [...(t.extras || []), x];
+        }
+        if (m) { setLayers(m); await save(c); } renderModels();
+      };
+      fileAdd.click();
+    }
+  };
+  el.oninput = e => {
+    if (e.target.dataset.act !== 'note') return;
+    const m = c.models.find(x => x.id === e.target.closest('[data-mid]').dataset.mid);
+    m.note = e.target.value; clearTimeout(m._t); m._t = setTimeout(() => save(c), 400);
+  };
+}
+async function savePendingModel(p, quiet) {
+  const c = cur(); const key = "m_" + p.id;
+  await Store.putBlob(key, p.blob);
+  const extras = [];
+  for (const x of p.extras || []) { const k = 'x_' + x.id; await Store.putBlob(k, x.blob); extras.push({ id: x.id, name: x.name, size: x.size, key: k }); }
+  const m = { id: p.id, name: p.name, size: p.blob.size, key, rot: p.rot, entries: p.entries, exclude: p.exclude || [], extras, note: "", addedAt: Date.now() };
+  setLayers(m); c.models.push(m);
+  pendingModels = pendingModels.filter(x => x !== p);
+  await save(c); renderModels(); if (!quiet) toast("Đã lưu mẫu 3D");
+}
+
+/* ---------------- images ---------------- */
+async function addImageFiles(files) {
+  const imgs = files.filter(f => f.type.startsWith('image/'));
+  if (!imgs.length) return toast('Không có ảnh hợp lệ');
+  for (const f of imgs) pendingImgs.push({ id: uid(), blob: f, url: URL.createObjectURL(f) });
+  renderImages(); toast(`Đã thêm ${imgs.length} ảnh. Bấm vào ảnh để xem`);
+}
+document.addEventListener('paste', e => {
+  if (!cur() || !$('#vModal').classList.contains('hidden')) return;
+  const files = [...(e.clipboardData?.items || [])].filter(i => i.type.startsWith('image/')).map(i => i.getAsFile()).filter(Boolean);
+  if (!files.length) return;
+  e.preventDefault();
+  addImageFiles(files.map((f, i) => new File([f], `anh-dan-${Date.now()}-${i}.png`, { type: f.type })));
+});
+async function renderImages() {
+  const c = cur(); if (!c) return;
+  $('#pendImgBar').innerHTML = pendingImgs.length ? `<div class="pending-bar"><span><b>${pendingImgs.length}</b> ảnh chưa lưu (bấm vào ảnh để xem trước)</span>
+    <span class="row"><button class="btn sm" id="pDiscardAll">Bỏ hết</button><button class="btn primary sm" id="pSaveAll">✓ Lưu ảnh</button></span></div>
+    <div class="grid">${pendingImgs.map((p, i) => `<div class="thumb pending" data-pi="${i}"><img src="${p.url}"><button class="x" data-px="${i}">✕</button></div>`).join('')}</div>` : '';
+  if (pendingImgs.length) {
+    $('#pSaveAll').onclick = savePendingImgs;
+    $('#pDiscardAll').onclick = () => { pendingImgs.forEach(p => URL.revokeObjectURL(p.url)); pendingImgs = []; renderImages(); };
+    $('#pendImgBar').onclick = e => {
+      const x = e.target.closest('[data-px]');
+      if (x) { const p = pendingImgs.splice(+x.dataset.px, 1)[0]; URL.revokeObjectURL(p.url); renderImages(); return; }
+      const t = e.target.closest('[data-pi]'); if (t) openLightbox(pendingImgs.map(p => p.url), +t.dataset.pi, 'pending');
+    };
+  }
+  const urls = await Promise.all(c.images.map(i => blobUrl(i.key)));
+  if (cur() !== c) return;
+  $('#imgGrid').innerHTML = c.images.map((im, i) => `<div class="thumb" data-i="${i}"><img src="${urls[i]}" loading="lazy"><button class="x" data-x="${i}">✕</button></div>`).join('');
+  $('#imgGrid').onclick = async e => {
+    const x = e.target.closest('[data-x]');
+    if (x) {
+      if (!await ask('Xóa ảnh này?')) return;
+      const im = c.images.splice(+x.dataset.x, 1)[0]; await dropBlob(im); await save(c); renderImages(); return;
+    }
+    const t = e.target.closest('[data-i]'); if (t) openLightbox(urls, +t.dataset.i, 'saved');
+  };
+}
+async function savePendingImgs() {
+  const c = cur(); if (!c || !pendingImgs.length) return;
+  for (const p of pendingImgs) {
+    const key = 'i_' + p.id; await Store.putBlob(key, p.blob);
+    urlCache.set(key, p.url); c.images.push({ id: p.id, key, name: p.blob.name, addedAt: Date.now() });
+  }
+  const n = pendingImgs.length; pendingImgs = [];
+  await save(c); renderImages(); toast(`Đã lưu ${n} ảnh`);
+}
+
+/* ---------------- lightbox (zoom, pan, magnifier) ---------------- */
+const LB = { urls: [], i: 0, mode: 'saved', s: 1, tx: 0, ty: 0, fitS: 1, mag: false };
+const lbImg = $('#lbImg'), lbStage = $('#lbStage'), lens = $('#lens');
+function openLightbox(urls, i, mode) {
+  Object.assign(LB, { urls, i, mode, mag: false });
+  $('#lb').classList.remove('hidden'); $('#lbPend').classList.toggle('hidden', mode !== 'pending');
+  $('#lbMag').classList.toggle('hidden', mode !== 'saved'); $('#lbMag').classList.remove('on');
+  lbStage.classList.remove('mag'); lens.style.display = 'none'; showLbImg();
+}
+function showLbImg() {
+  $('#lbCount').textContent = `${LB.i + 1} / ${LB.urls.length}`;
+  $('#lbPrev').classList.toggle('hidden', LB.urls.length < 2); $('#lbNext').classList.toggle('hidden', LB.urls.length < 2);
+  lbImg.onload = lbFit; lbImg.src = LB.urls[LB.i]; if (lbImg.complete && lbImg.naturalWidth) lbFit();
+}
+function lbApply() {
+  lbImg.style.transform = `translate(${LB.tx}px,${LB.ty}px) scale(${LB.s})`;
+  $('#lbPct').textContent = Math.round(LB.s * 100) + '%';
+}
+function lbFit() {
+  const W = lbStage.clientWidth, H = lbStage.clientHeight, w = lbImg.naturalWidth, h = lbImg.naturalHeight; if (!w) return;
+  LB.s = LB.fitS = Math.min(W / w, H / h, 1); LB.tx = (W - w * LB.s) / 2; LB.ty = (H - h * LB.s) / 2; lbApply();
+}
+function lbZoomAt(f, cx, cy) {
+  const ns = Math.min(Math.max(LB.s * f, LB.fitS * 0.5), 20);
+  LB.tx = cx - (cx - LB.tx) * ns / LB.s; LB.ty = cy - (cy - LB.ty) * ns / LB.s; LB.s = ns; lbApply();
+}
+const center = () => [lbStage.clientWidth / 2, lbStage.clientHeight / 2];
+$('#lbIn').onclick = () => lbZoomAt(1.4, ...center());
+$('#lbOut').onclick = () => lbZoomAt(1 / 1.4, ...center());
+$('#lbFit').onclick = lbFit;
+$('#lbMag').onclick = () => { LB.mag = !LB.mag; $('#lbMag').classList.toggle('on', LB.mag); lbStage.classList.toggle('mag', LB.mag); lens.style.display = 'none'; };
+$('#lbClose').onclick = () => $('#lb').classList.add('hidden');
+$('#lbPrev').onclick = () => { LB.i = (LB.i - 1 + LB.urls.length) % LB.urls.length; showLbImg(); };
+$('#lbNext').onclick = () => { LB.i = (LB.i + 1) % LB.urls.length; showLbImg(); };
+$('#lbSave').onclick = async () => { $('#lb').classList.add('hidden'); await savePendingImgs(); };
+$('#lbDiscard').onclick = () => {
+  const p = pendingImgs.splice(LB.i, 1)[0]; if (p) URL.revokeObjectURL(p.url); renderImages();
+  if (!pendingImgs.length) return $('#lb').classList.add('hidden');
+  LB.urls = pendingImgs.map(p => p.url); LB.i = Math.min(LB.i, LB.urls.length - 1); showLbImg();
+};
+lbStage.addEventListener('wheel', e => { e.preventDefault(); const r = lbStage.getBoundingClientRect(); lbZoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX - r.left, e.clientY - r.top); }, { passive: false });
+lbStage.addEventListener('dblclick', e => { const r = lbStage.getBoundingClientRect(); LB.s > LB.fitS * 1.5 ? lbFit() : lbZoomAt(2.5, e.clientX - r.left, e.clientY - r.top); });
+const ptrs = new Map(); let pinch = null;
+function moveLens(cx, cy) {
+  const Z = 2.5, R = 100, w = lbImg.naturalWidth * LB.s, h = lbImg.naturalHeight * LB.s;
+  lens.style.display = 'block'; lens.style.left = (cx - R) + 'px'; lens.style.top = (cy - R) + 'px';
+  lens.style.backgroundImage = `url("${lbImg.src}")`; lens.style.backgroundSize = `${w * Z}px ${h * Z}px`;
+  lens.style.backgroundPosition = `${-((cx - LB.tx) * Z - R)}px ${-((cy - LB.ty) * Z - R)}px`;
+}
+lbStage.addEventListener('pointerdown', e => {
+  if (e.target.closest('button')) return;
+  lbStage.setPointerCapture(e.pointerId); const r = lbStage.getBoundingClientRect();
+  ptrs.set(e.pointerId, { x: e.clientX - r.left, y: e.clientY - r.top });
+  if (LB.mag && ptrs.size === 1) moveLens(e.clientX - r.left, e.clientY - r.top);
+  if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) }; lens.style.display = 'none'; }
+});
+lbStage.addEventListener('pointermove', e => {
+  const r = lbStage.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  if (LB.mag && ptrs.size <= 1 && e.pointerType === 'mouse') moveLens(x, y);
+  const p = ptrs.get(e.pointerId); if (!p) return;
+  if (ptrs.size === 2 && pinch) {
+    p.x = x; p.y = y; const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
+    lbZoomAt(d / pinch.d, (a.x + b.x) / 2, (a.y + b.y) / 2); pinch.d = d; return;
+  }
+  if (LB.mag) { moveLens(x, y); p.x = x; p.y = y; return; }
+  LB.tx += x - p.x; LB.ty += y - p.y; p.x = x; p.y = y; lbApply();
+});
+const endPtr = e => { ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null; if (LB.mag && e.pointerType !== 'mouse') lens.style.display = 'none'; };
+lbStage.addEventListener('pointerup', endPtr); lbStage.addEventListener('pointercancel', endPtr);
+lbStage.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') lens.style.display = 'none'; });
+addEventListener('resize', () => { if (!$('#lb').classList.contains('hidden')) lbFit(); });
+
+/* ---------------- 3D viewer ---------------- */
+const V = {};
+function initViewer() {
+  if (V.renderer) return;
+  const host = $('#v3d');
+  V.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  V.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  V.renderer.outputColorSpace = THREE.SRGBColorSpace;
+  host.appendChild(V.renderer.domElement);
+  V.scene = new THREE.Scene();
+  V.camera = new THREE.PerspectiveCamera(30, 1, 0.1, 10000);
+  V.scene.add(V.camera);
+  V.scene.add(new THREE.HemisphereLight(0xffffff, 0x6b6b6b, 1.6));
+  const head = new THREE.DirectionalLight(0xffffff, 1.6); head.position.set(0.3, 0.5, 1); V.camera.add(head);
+  const fill = new THREE.DirectionalLight(0xffffff, 0.5); fill.position.set(-1, -0.3, 0.2); V.camera.add(fill);
+  V.pivot = new THREE.Group(); V.scene.add(V.pivot);
+  V.group = new THREE.Group(); V.pivot.add(V.group);
+  V.controls = new TrackballControls(V.camera, V.renderer.domElement);
+  Object.assign(V.controls, { rotateSpeed: 3.2, zoomSpeed: 1.4, panSpeed: 0.9, staticMoving: false, dynamicDampingFactor: 0.18 });
+  const resize = () => {
+    const w = host.clientWidth, h = host.clientHeight; if (!w || !h) return;
+    V.renderer.setSize(w, h, false); V.camera.aspect = w / h; V.camera.updateProjectionMatrix(); V.controls.handleResize();
+  };
+  new ResizeObserver(resize).observe(host); resize();
+  const loop = () => { requestAnimationFrame(loop); if ($('#vModal').classList.contains('hidden')) return; V.controls.update(); V.renderer.render(V.scene, V.camera); };
+  loop();
+}
+function jawKind(name) {
+  const n = name.toLowerCase();
+  if (/upper|maxill|hàm trên|ham tren|(^|[^a-z])u(pper)?jaw|_u\./.test(n)) return 'upper';
+  if (/lower|mandib|hàm dưới|ham duoi|_l\./.test(n)) return 'lower';
+  return 'other';
+}
+const JAW_LABEL = { upper: 'Hàm trên', lower: 'Hàm dưới' };
+function clearViewer() {
+  V.group.children.slice().forEach(o => {
+    o.traverse(x => { x.geometry?.dispose(); [].concat(x.material || []).forEach(m => { m.map?.dispose(); m.dispose(); }); });
+    V.group.remove(o);
+  });
+  V.meshes = [];
+}
+async function loadModelBlob(blob, onProgress, opts = {}) {
+  const zip = blob ? await JSZip.loadAsync(blob) : new JSZip();
+  (opts.exclude || []).forEach(n => zip.remove(n));
+  (opts.extras || []).forEach((x, i) => zip.file(`__them__/${i}/${x.name}`, x.blob));
+  const entries = Object.values(zip.files).filter(f => !f.dir && !/(^|\/)(__MACOSX|\.)/.test(f.name));
+  const base = n => n.split('/').pop().toLowerCase();
+  const byBase = new Map(entries.map(e => [base(e.name), e]));
+  const models = entries.filter(e => /\.(stl|ply|obj)$/i.test(e.name));
+  if (!models.length) throw new Error('Trong file zip không có file .stl, .ply hoặc .obj');
+  const out = [];
+  for (let k = 0; k < models.length; k++) {
+    const e = models[k], ext = e.name.split('.').pop().toLowerCase(), nm = e.name.split('/').pop();
+    onProgress?.(`Đang đọc ${nm} (${k + 1}/${models.length})…`);
+    await new Promise(r => setTimeout(r, 20));
+    let obj;
+    try {
+    if (ext === 'obj') {
+      const text = await e.async('string');
+      const urls = [];
+      const manager = new THREE.LoadingManager();
+      const texMap = new Map();
+      for (const t of entries.filter(x => /\.(png|jpe?g|bmp)$/i.test(x.name))) {
+        const u = URL.createObjectURL(await t.async('blob')); urls.push(u); texMap.set(base(t.name), u);
+      }
+      manager.setURLModifier(u => texMap.get(base(decodeURIComponent(u))) || u);
+      const loader = new OBJLoader(manager);
+      const mtlName = (text.match(/^mtllib\s+(.+)$/m) || [])[1]?.trim();
+      const mtlEntry = mtlName && byBase.get(base(mtlName));
+      if (mtlEntry) {
+        const mats = new MTLLoader(manager).parse(await mtlEntry.async('string'), '');
+        mats.preload(); loader.setMaterials(mats);
+      }
+      obj = loader.parse(text);
+      obj.traverse(x => { if (x.isMesh) { if (!x.geometry.attributes.normal) x.geometry.computeVertexNormals(); [].concat(x.material).forEach(m => { m.side = THREE.DoubleSide; if (m.map) m.map.colorSpace = THREE.SRGBColorSpace; }); } });
+      await new Promise(r => setTimeout(r, 300)); urls.forEach(u => setTimeout(() => URL.revokeObjectURL(u), 5000));
+    } else {
+      const ab = await e.async('arraybuffer');
+      let g = ext === 'stl' ? new STLLoader().parse(ab) : new PLYLoader().parse(ab);
+      if (ext === 'stl' || !g.index) {
+        const hasColor = !!g.attributes.color; g.deleteAttribute('normal');
+        if (!hasColor || ext === 'stl') g = mergeVertices(g, 1e-4);
+      }
+      if (!g.attributes.normal) g.computeVertexNormals();
+      const hasColor = !!g.attributes.color;
+      const mat = new THREE.MeshPhongMaterial({ color: hasColor ? 0xffffff : 0xece3d4, vertexColors: hasColor, shininess: 18, specular: 0x222222, side: THREE.DoubleSide });
+      obj = new THREE.Mesh(g, mat);
+    }
+    } catch (err) { console.error(err); toast(`Bỏ qua ${nm}: file bị lỗi hoặc không đọc được`); continue; }
+    out.push({ name: nm, kind: jawKind(nm), obj });
+  }
+  if (!out.length) throw new Error("Không đọc được file 3D nào");
+  return out;
+}
+let vCtx = null;
+async function openViewer(item, mode) {
+  initViewer(); vCtx = { item, mode };
+  $('#vModal').classList.remove('hidden'); $('#vTitle').textContent = item.name;
+  $('#vFoot').innerHTML = mode === 'preview'
+    ? `<button class="vbtn" id="vDiscard">Bỏ file này</button><button class="vbtn go" id="vSave">✓ Lưu mẫu 3D</button>`
+    : `<button class="vbtn hidden" id="vSaveRot">Lưu hướng xem</button>`;
+  if (mode === 'preview') {
+    $('#vSave').onclick = async () => { item.rot = V.pivot.quaternion.toArray(); closeViewer(); await savePendingModel(item); };
+    $('#vDiscard').onclick = () => { pendingModels = pendingModels.filter(x => x !== item); closeViewer(); renderModels(); };
+  } else {
+    $("#vSaveRot").onclick = async () => { const q = V.pivot.quaternion.toArray(); const owner = item.caseRef || cur(); (item.models || [item]).forEach(m => m.rot = q); await save(owner); $('#vSaveRot').classList.add('hidden'); toast('Đã lưu hướng xem'); };
+  }
+  clearViewer(); $('#vLayers').innerHTML = ''; $('#vOpen').value = 0;
+  $('#vPanel').classList.toggle('collapsed', innerWidth <= 760);
+  const load = $('#vLoad'); load.classList.remove('hidden');
+  try {
+    const blobs = mode === "preview"
+      ? [{ blob: item.blob, exclude: item.exclude, extras: item.extras || [] }]
+      : await Promise.all((item.models || [item]).map(async m => ({ blob: await fetchBlob(m.key), exclude: m.exclude, extras: await Promise.all((m.extras || []).map(async x => ({ name: x.name, blob: await fetchBlob(x.key) }))) })));
+    const parts = [];
+    for (let i = 0; i < blobs.length; i++) parts.push(...await loadModelBlob(blobs[i].blob, t => $("#vLoadTxt").textContent = (blobs.length > 1 ? `File ${i + 1}/${blobs.length}: ` : "") + t, blobs[i]));
+    $('#vLoadTxt').textContent = 'Đang dựng hình…';
+    V.pivot.quaternion.fromArray(item.rot || item.models?.[0]?.rot || [0, 0, 0, 1]);
+    V.group.position.set(0, 0, 0);
+    parts.forEach(p => V.group.add(p.obj));
+    V.meshes = parts;
+    const box = new THREE.Box3().setFromObject(V.group);
+    const c = box.getCenter(new THREE.Vector3());
+    V.group.position.copy(c.applyQuaternion(V.pivot.quaternion.clone().invert())).negate();
+    V.radius = box.getBoundingSphere(new THREE.Sphere()).radius || 50;
+    V.camera.near = V.radius / 100; V.camera.far = V.radius * 100; V.camera.updateProjectionMatrix();
+    renderLayers(); setView('front'); $('#vColor').classList.add('on');
+    $('#vOpenWrap').classList.toggle('hidden', !parts.some(p => p.kind === 'upper') || !parts.some(p => p.kind === 'lower'));
+  } catch (err) {
+    console.error(err); toast("Không mở được mẫu 3D: " + err.message); closeViewer();
+  }
+  load.classList.add('hidden');
+}
+function closeViewer() { $('#vModal').classList.add('hidden'); clearViewer(); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); }
+function renderLayers() {
+  $('#vLayers').innerHTML = V.meshes.map((p, i) => `<div class="layer">
+    <button class="eye" data-eye="${i}" title="Ẩn/hiện">👁</button>
+    <div class="ln"><div>${JAW_LABEL[p.kind] || esc(p.name)}${JAW_LABEL[p.kind] ? `<span style="color:#aab4c0;font-size:11px"> · ${esc(p.name)}</span>` : ""}</div>
+    <input type="range" min="10" max="100" value="100" data-op="${i}" title="Độ trong suốt"></div></div>`).join('');
+}
+$('#vLayers').onclick = e => {
+  const b = e.target.closest('[data-eye]'); if (!b) return;
+  const o = V.meshes[+b.dataset.eye].obj; o.visible = !o.visible; b.classList.toggle('off', !o.visible);
+};
+$('#vLayers').oninput = e => {
+  const i = e.target.dataset.op; if (i == null) return; const v = e.target.value / 100;
+  V.meshes[+i].obj.traverse(x => { if (x.isMesh) [].concat(x.material).forEach(m => { m.transparent = v < 1; m.opacity = v; m.depthWrite = v >= 1; m.needsUpdate = true; }); });
+};
+const VIEWS = {
+  front: [[0, 0, 1], [0, 1, 0]], back: [[0, 0, -1], [0, 1, 0]],
+  left: [[-1, 0, 0], [0, 1, 0]], right: [[1, 0, 0], [0, 1, 0]],
+  top: [[0, 1, 0], [0, 0, -1]], bottom: [[0, -1, 0], [0, 0, 1]],
+};
+function setView(name) {
+  const [d, up] = VIEWS[name];
+  V.controls.reset();
+  V.controls.target.set(0, 0, 0);
+  V.camera.position.set(...d).multiplyScalar(V.radius * 4.4);
+  V.camera.up.set(...up); V.camera.lookAt(0, 0, 0); V.controls.update();
+}
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => setView(b.dataset.view));
+$('#vFit').onclick = () => setView('front');
+function zoomBy(f) {
+  const t = V.controls.target, p = V.camera.position;
+  p.copy(t).add(p.clone().sub(t).multiplyScalar(f)); V.controls.update();
+}
+$('#vZoomIn').onclick = () => zoomBy(0.75);
+$('#vZoomOut').onclick = () => zoomBy(1.33);
+$('#vColor').onclick = () => {
+  const on = !$('#vColor').classList.contains('on'); $('#vColor').classList.toggle('on', on);
+  V.meshes.forEach(p => p.obj.traverse(x => {
+    if (!x.isMesh) return;
+    [].concat(x.material).forEach(m => {
+      if (m._orig === undefined) m._orig = { vc: m.vertexColors, map: m.map, color: m.color.getHex() };
+      m.vertexColors = on ? m._orig.vc : false; m.map = on ? m._orig.map : null;
+      m.color.setHex(on ? m._orig.color : 0xece3d4); m.needsUpdate = true;
+    });
+  }));
+};
+$('#vOpen').oninput = e => {
+  const d = (e.target.value / 100) * V.radius * 0.6;
+  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(V.pivot.quaternion.clone().invert());
+  V.meshes.forEach(p => {
+    if (p.kind === 'upper') p.obj.position.copy(up).multiplyScalar(d / 2);
+    if (p.kind === 'lower') p.obj.position.copy(up).multiplyScalar(-d / 2);
+  });
+};
+document.querySelectorAll('[data-rot]').forEach(b => b.onclick = () => {
+  const ax = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }[b.dataset.rot];
+  const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(...ax), Math.PI / 2);
+  V.pivot.quaternion.premultiply(q);
+  $('#vOpen').value = 0; $('#vOpen').oninput({ target: $('#vOpen') });
+  $('#vSaveRot')?.classList.remove('hidden');
+});
+$('#vClose').onclick = closeViewer;
+$('#vPanelToggle').onclick = () => $('#vPanel').classList.toggle('collapsed');
+$("#vFs").onclick = () => { try { const p = document.fullscreenElement ? document.exitFullscreen() : $("#vModal").requestFullscreen?.(); p?.catch?.(() => toast("Thiết bị không hỗ trợ toàn màn hình")); } catch { toast("Thiết bị không hỗ trợ toàn màn hình"); } };
+$('#v3d').addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('keydown', e => {
+  if (e.key === 'Escape') { if (!$('#lb').classList.contains('hidden')) $('#lb').classList.add('hidden'); else if (!$('#vModal').classList.contains('hidden')) closeViewer(); }
+  if (!$('#lb').classList.contains('hidden')) { if (e.key === 'ArrowLeft') $('#lbPrev').click(); if (e.key === 'ArrowRight') $('#lbNext').click(); }
+});
+
+renderList(); renderDetail(); renderSyncBar();
+window.__app = { add3dFiles, addImageFiles, openCase, Sync, Store, get cases() { return cases; } };
+</script>
+</body>
+</html>
