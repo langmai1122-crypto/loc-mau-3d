@@ -307,16 +307,26 @@ function ask(msg, ok = "Xóa") {
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2200); }
 
 /* ---------------- bộ nhớ trên máy (bản đệm) ---------------- */
-const db = await new Promise((res, rej) => {
+// Chrome có thể đóng kho dữ liệu khi ổ cứng gần đầy: tự mở lại rồi làm tiếp
+const openDB = () => new Promise((res, rej) => {
   const r = indexedDB.open("loc-mau-3d", 2);
   r.onupgradeneeded = e => { const d = r.result; if (e.oldVersion < 1) { d.createObjectStore("cases", { keyPath: "id" }); d.createObjectStore("blobs"); } if (e.oldVersion < 2) d.createObjectStore("meta"); };
-  r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  r.onsuccess = () => { const d = r.result; d.onclose = () => { if (db === d) db = null; }; d.onversionchange = () => { d.close(); if (db === d) db = null; }; res(d); };
+  r.onerror = () => rej(r.error);
 });
-function idb(store, mode, fn) {
-  return new Promise((res, rej) => {
-    const t = db.transaction(store, mode); const req = fn(t.objectStore(store));
-    t.oncomplete = () => res(req?.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
-  });
+let db = await openDB();
+async function idb(store, mode, fn, retry = true) {
+  try {
+    if (!db) db = await openDB();
+    return await new Promise((res, rej) => {
+      const t = db.transaction(store, mode); const req = fn(t.objectStore(store));
+      t.oncomplete = () => res(req?.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+    });
+  } catch (e) {
+    if (e?.name === 'QuotaExceededError') throw new Error('Ổ cứng máy gần đầy, trình duyệt không lưu thêm được. Hãy giải phóng dung lượng rồi tải lại trang');
+    if (retry && (e?.name === 'InvalidStateError' || /clos/i.test(e?.message || ''))) { db = null; return idb(store, mode, fn, false); }
+    throw e;
+  }
 }
 const Store = {
   allCases: () => idb('cases', 'readonly', s => s.getAll()),
@@ -664,6 +674,7 @@ async function deleteCase(c) {
   if (!await ask(`Xóa hồ sơ "${c.name || '(chưa có tên)'}" cùng toàn bộ ảnh và mẫu 3D? Không thể hoàn tác.`)) return false;
   for (const i of c.images) await Store.delBlob(i.key);
   for (const m of c.models) { await Store.delBlob(m.key); for (const x of m.extras || []) await Store.delBlob(x.key); }
+  if (c.folderId) await dropBlob({ driveId: c.folderId });
   await Store.delCase(c.id); await markDeleted(c.id); Sync.schedule(); cases = cases.filter(x => x.id !== c.id);
   if (currentId === c.id) openCase(null); else renderList();
   toast('Đã xóa hồ sơ'); return true;
