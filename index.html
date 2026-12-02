@@ -49,6 +49,11 @@ button{cursor:pointer}
 .search{width:260px;max-width:100%;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
 .syncbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:1px solid var(--line);background:var(--panel);border-radius:10px;padding:8px 12px;margin-bottom:14px;font-size:14px}
 .syncbar .stxt{flex:1;min-width:200px}
+.syncbar select{border:1px solid var(--line);border-radius:8px;padding:3px 6px;background:var(--panel);color:var(--text);font:inherit;font-size:13px;margin-left:6px}
+/* chế độ chỉ xem */
+.ro #addCase,.ro #importBtn,.ro [data-act="del"],.ro .drop-zone,.ro #cDel,.ro [data-act="rmf"],.ro [data-act="addf"],.ro [data-act="restore"],.ro .thumb .x,.ro #pendImgBar,.ro #vSaveRot,.ro .savebar .sub,.ro [data-sync="backup"]{display:none!important}
+.ro .hc-foot select,.ro .status-row,.ro #cName,.ro #cNote,.ro #cLink,.ro [data-act="note"]{pointer-events:none}
+.ro .hc-foot select{appearance:none;opacity:.8}
 .sdot{width:10px;height:10px;border-radius:50%;background:var(--muted);flex:none}
 .syncbar.ok .sdot{background:var(--pick)}.syncbar.busy .sdot{background:var(--accent);animation:pulse 1s infinite}.syncbar.warn .sdot{background:var(--maybe)}.syncbar.err .sdot{background:var(--drop)}
 .syncbar.off,.syncbar.warn{background:var(--maybe-bg)}.syncbar.err{background:var(--drop-bg)}
@@ -192,6 +197,7 @@ textarea{min-height:90px;resize:vertical}
     <div class="home-head">
       <h1>Lọc mẫu quét 3D</h1>
       <input class="search" id="search" placeholder="Tìm tên bệnh nhân…">
+      <button class="btn big" id="importBtn" title="Nhập hồ sơ từ file sao lưu .zip của web cũ">Nhập hồ sơ cũ</button>
       <button class="btn primary big" id="addCase">＋ Thêm hồ sơ</button>
     </div>
     <div class="syncbar" id="syncBar"></div>
@@ -274,6 +280,7 @@ textarea{min-height:90px;resize:vertical}
 <input type="file" id="fileImg" accept="image/*" multiple hidden>
 <input type="file" id="file3d" accept=".zip,.stl,.ply,.obj,.mtl,.png,.jpg,.jpeg" multiple hidden>
 <input type="file" id="file3dAdd" accept=".stl,.ply,.obj" multiple hidden>
+<input type="file" id="fileImport" accept=".zip,.json" multiple hidden>
 
 <script type="module">
 import * as THREE from 'three';
@@ -315,6 +322,7 @@ const Store = {
   allCases: () => idb('cases', 'readonly', s => s.getAll()),
   putCase: c => idb('cases', 'readwrite', s => s.put(c)),
   delCase: id => idb('cases', 'readwrite', s => s.delete(id)),
+  clearCases: () => idb("cases", "readwrite", s => s.clear()),
   putBlob: (k, b) => idb('blobs', 'readwrite', s => s.put(b, k)),
   getBlob: k => idb('blobs', 'readonly', s => s.get(k)),
   delBlob: k => idb('blobs', 'readwrite', s => s.delete(k)),
@@ -333,13 +341,13 @@ async function blobUrl(key) {
   const u = URL.createObjectURL(b); urlCache.set(key, u); return u;
 }
 const cur = () => cases.find(c => c.id === currentId);
-async function save(c) { c.updatedAt = Date.now(); await Store.putCase(c); renderList(); Sync.schedule(); }
+async function save(c) { if (Sync.readOnly) return; c.updatedAt = Date.now(); await Store.putCase(c); renderList(); Sync.schedule(); }
 
 /* ---------------- Google Drive sync ---------------- */
 // Mọi dữ liệu nằm trong thư mục "Lọc mẫu quét 3D" trên Drive: data.json (thông tin hồ sơ)
 // và mỗi hồ sơ một thư mục con chứa zip gốc, file 3D thêm và ảnh. Máy này giữ bản đệm để mở nhanh.
 const DRIVE = 'https://www.googleapis.com/drive/v3', UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
-const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const SCOPE = "https://www.googleapis.com/auth/drive";
 const Meta = {
   get: async k => (await idb('meta', 'readonly', s => s.get(k))),
   set: (k, v) => idb('meta', 'readwrite', s => s.put(v, k)),
@@ -358,6 +366,10 @@ async function dropBlob(ref) {
   if (ref.key) await Store.delBlob(ref.key);
   if (ref.driveId) { const q = (await Meta.get('trash')) || []; q.push(ref.driveId); await Meta.set('trash', q); }
   if (ref.key && urlCache.has(ref.key)) { URL.revokeObjectURL(urlCache.get(ref.key)); urlCache.delete(ref.key); }
+}
+async function wipeLocal() {
+  await Store.clearCases(); cases = []; await Meta.set("deleted", {}); await Meta.set("trash", []);
+  if (currentId) openCase(null); renderList();
 }
 async function markDeleted(id) { const d = (await Meta.get('deleted')) || {}; d[id] = Date.now(); await Meta.set('deleted', d); }
 
@@ -410,10 +422,30 @@ const Sync = {
   },
   async ensureRoot() {
     if (this.rootId) return this.rootId;
-    this.rootId = await this.find("appProperties has { key='locmau3d' and value='root' }")
-      || await this.folder('Lọc mẫu quét 3D', null, { locmau3d: 'root' });
+    // Tìm thư mục dữ liệu: của chính mình, hoặc thư mục người khác chia sẻ cho mình
+    const fields = 'files(id,name,ownedByMe,owners(emailAddress,displayName),capabilities(canEdit))';
+    const q = async qq => (await (await this.api(`${DRIVE}/files?q=${encodeURIComponent(qq + ' and trashed=false')}&fields=${fields}&spaces=drive&pageSize=50`)).json()).files;
+    const byId = new Map();
+    for (const f of [...await q("appProperties has { key='locmau3d' and value='root' }"),
+      ...await q("name = 'Lọc mẫu quét 3D' and mimeType = 'application/vnd.google-apps.folder' and sharedWithMe")]) byId.set(f.id, f);
+    let roots = [...byId.values()];
+    if (!roots.some(r => r.ownedByMe) && !roots.length) {
+      const id = await this.folder('Lọc mẫu quét 3D', null, { locmau3d: 'root' });
+      roots = [{ id, ownedByMe: true, capabilities: { canEdit: true }, owners: [{ emailAddress: this.email }] }];
+    }
+    this.roots = roots;
+    const saved = localStorage.getItem('gRoot');
+    const pick = roots.find(r => r.id === saved) || roots.find(r => r.ownedByMe) || roots[0];
+    this.rootId = pick.id; this.dataId = null;
+    this.readOnly = !pick.capabilities?.canEdit;
+    this.ownerName = pick.ownedByMe ? '' : (pick.owners?.[0]?.displayName || pick.owners?.[0]?.emailAddress || 'người khác');
+    document.body.classList.toggle('ro', this.readOnly);
+    const prev = await Meta.get('rootId');
+    if (prev && prev !== pick.id) await wipeLocal();
+    await Meta.set('rootId', pick.id);
     return this.rootId;
   },
+  switchRoot(id) { localStorage.setItem('gRoot', id); this.rootId = null; this.run(); },
   async readData() {
     this.dataId = this.dataId || await this.find(`'${this.rootId}' in parents and name='data.json'`);
     if (!this.dataId) return { cases: [], deleted: {} };
@@ -462,6 +494,13 @@ const Sync = {
     try {
       await this.ensureRoot();
       const remote = await this.readData();
+      if (this.readOnly) {
+        // chỉ xem: lấy nguyên dữ liệu trên Drive, không ghi gì lên
+        cases = (remote.cases || []).sort((a, b) => a.createdAt - b.createdAt);
+        await Store.clearCases(); for (const c of cases) await Store.putCase(c);
+        if (currentId && !cases.some(c => c.id === currentId)) openCase(null);
+        renderList();
+      } else {
       // gộp: bản nào sửa sau thì thắng; hồ sơ đang mở trên máy này giữ bản của máy này
       const deleted = { ...(remote.deleted || {}), ...((await Meta.get('deleted')) || {}) };
       await Meta.set('deleted', deleted);
@@ -508,6 +547,7 @@ const Sync = {
         const rc = (remote.cases || []).find(x => x.id === id);
         if (rc?.folderId && !rc._trashed) await this.api(`${DRIVE}/files/${rc.folderId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"trashed":true}' }).catch(() => {});
       }
+      }
       localStorage.setItem('gLastSync', Date.now());
       this.setState('ok');
     } catch (e) {
@@ -521,6 +561,11 @@ const Sync = {
 const folderName = c => `${(c.name || 'Chưa có tên').replace(/[\/\\]/g, '-')} · ${c.id.slice(-4)}`;
 const strip = c => JSON.parse(JSON.stringify(c, (k, v) => (k.startsWith('_') ? undefined : v)));
 
+function rootPicker() {
+  if (!Sync.roots || Sync.roots.length < 2) return "";
+  return ` <select data-sync-root aria-label="Chọn bộ hồ sơ">${Sync.roots.map(r => `<option value="${r.id}" ${r.id === Sync.rootId ? "selected" : ""}>${r.ownedByMe ? "Hồ sơ của tôi" : "Của " + esc(r.owners?.[0]?.displayName || r.owners?.[0]?.emailAddress || "người khác")}</option>`).join("")}</select>`;
+}
+document.addEventListener("change", e => { const s = e.target.closest("[data-sync-root]"); if (s) Sync.switchRoot(s.value); });
 function renderSyncBar() {
   const el = $('#syncBar'); if (!el) return;
   const s = Sync.state, last = +localStorage.getItem('gLastSync') || 0;
@@ -529,7 +574,7 @@ function renderSyncBar() {
     off: ['off', 'Chưa kết nối Drive: dữ liệu chỉ nằm trên máy này', `<button class="btn primary sm" data-sync="connect">Kết nối Google Drive</button>`],
     expired: ['warn', 'Phiên Google đã hết hạn', `<button class="btn primary sm" data-sync="connect">Kết nối lại</button>`],
     syncing: ['busy', Sync.detail, ''],
-    ok: ['ok', `Đã đồng bộ với Drive${Sync.email ? ' (' + esc(Sync.email) + ')' : ''}${t ? ' lúc ' + t : ''}`, `<button class="btn sm" data-sync="run">Đồng bộ ngay</button><button class="btn sm" data-sync="out">Ngắt kết nối</button>`],
+    ok: ["ok", (Sync.readOnly ? `<b>Chế độ chỉ xem:</b> hồ sơ của ${esc(Sync.ownerName)}, cập nhật lúc ${t}` : Sync.ownerName ? `Đang làm trên hồ sơ được chia sẻ của ${esc(Sync.ownerName)}, đồng bộ lúc ${t}` : `Đã đồng bộ với Drive${Sync.email ? " (" + esc(Sync.email) + ")" : ""}${t ? " lúc " + t : ""}`) + rootPicker(), `<button class="btn sm" data-sync="run">Đồng bộ ngay</button><button class="btn sm" data-sync="out">Ngắt kết nối</button>`],
     error: ['err', 'Lỗi đồng bộ: ' + esc(Sync.detail), `<button class="btn sm" data-sync="run">Thử lại</button>`],
   }[s];
   el.className = 'syncbar ' + map[0];
@@ -654,7 +699,7 @@ async function renderDetail() {
       <button class="btn" id="cBack">← Danh sách</button>
       <input class="name" id="cName" placeholder="Tên bệnh nhân" value="${esc(c.name)}">
       <button class="btn danger sm" id="cDel">Xóa hồ sơ</button>
-      <button class="btn primary big" id="cSave">✓ Lưu hồ sơ</button>
+      <button class="btn primary big" id="cSave">${Sync.readOnly ? "← Quay lại" : "✓ Lưu hồ sơ"}</button>
     </div>
     <section class="card"><h3>Đánh giá</h3>
       <div class="status-row">${Object.entries(STATUS).map(([k, l]) => `<button class="st ${k} ${c.status === k ? 'on' : ''}" data-st="${k}">${l}</button>`).join('')}</div>
@@ -673,7 +718,7 @@ async function renderDetail() {
       <div class="row"><input class="inp" id="cLink" type="url" placeholder="Dán link Medit Link…" value="${esc(c.link)}">
       <a class="btn ${c.link ? '' : 'hidden'}" id="cLinkOpen" href="${esc(c.link)}" target="_blank" rel="noopener">Mở ↗</a></div>
     </section>
-    <div class="savebar"><span class="sub" style="margin:0;align-self:center">Nhấn <span class="kbd">Enter</span> để lưu</span><button class="btn primary big" id="cSave2">✓ Lưu hồ sơ</button></div>
+    <div class="savebar"><span class="sub" style="margin:0;align-self:center">Nhấn <span class="kbd">Enter</span> để lưu</span><button class="btn primary big" id="cSave2">${Sync.readOnly ? "← Quay lại" : "✓ Lưu hồ sơ"}</button></div>
   </div>`;
   let tName, tNote, tLink;
   $('#cBack').onclick = () => saveAndClose();
@@ -716,6 +761,7 @@ const activeFiles = m => [
 ];
 const setLayers = m => { m.layers = activeFiles(m).length; };
 async function add3dFiles(files) {
+  if (Sync.readOnly) return;
   const zips = files.filter(f => /\.zip$/i.test(f.name));
   const loose = files.filter(f => !/\.zip$/i.test(f.name) && /\.(stl|ply|obj|mtl|png|jpe?g)$/i.test(f.name));
   if (!zips.length && !loose.length) return toast('Chỉ nhận file zip, stl, ply, obj');
@@ -819,13 +865,14 @@ async function savePendingModel(p, quiet) {
 
 /* ---------------- images ---------------- */
 async function addImageFiles(files) {
+  if (Sync.readOnly) return;
   const imgs = files.filter(f => f.type.startsWith('image/'));
   if (!imgs.length) return toast('Không có ảnh hợp lệ');
   for (const f of imgs) pendingImgs.push({ id: uid(), blob: f, url: URL.createObjectURL(f) });
   renderImages(); toast(`Đã thêm ${imgs.length} ảnh. Bấm vào ảnh để xem`);
 }
 document.addEventListener('paste', e => {
-  if (!cur() || !$('#vModal').classList.contains('hidden')) return;
+  if (!cur() || !$('#vModal').classList.contains('hidden') || Sync.readOnly) return;
   const files = [...(e.clipboardData?.items || [])].filter(i => i.type.startsWith('image/')).map(i => i.getAsFile()).filter(Boolean);
   if (!files.length) return;
   e.preventDefault();
@@ -1142,9 +1189,110 @@ addEventListener('keydown', e => {
   if (!$('#lb').classList.contains('hidden')) { if (e.key === 'ArrowLeft') $('#lbPrev').click(); if (e.key === 'ArrowRight') $('#lbNext').click(); }
 });
 
+/* ---------------- nhập hồ sơ từ file sao lưu của web cũ ---------------- */
+// Đọc thẳng từng phần của file zip (không nạp cả file 1GB vào bộ nhớ)
+async function zipIndex(file) {
+  const tailLen = Math.min(file.size, 65557);
+  const tail = new DataView(await file.slice(file.size - tailLen).arrayBuffer());
+  let e = -1;
+  for (let i = tailLen - 22; i >= 0; i--) if (tail.getUint32(i, true) === 0x06054b50) { e = i; break; }
+  if (e < 0) throw new Error(`${file.name} không phải file zip hợp lệ`);
+  const cdSize = tail.getUint32(e + 12, true), cdOff = tail.getUint32(e + 16, true);
+  if (cdOff === 0xffffffff) throw new Error(`${file.name} quá lớn (zip64), chưa hỗ trợ`);
+  const cd = new DataView(await file.slice(cdOff, cdOff + cdSize).arrayBuffer());
+  const out = new Map(), dec = new TextDecoder();
+  let p = 0;
+  while (p + 46 <= cd.byteLength && cd.getUint32(p, true) === 0x02014b50) {
+    const nl = cd.getUint16(p + 28, true), xl = cd.getUint16(p + 30, true), cl = cd.getUint16(p + 32, true);
+    const name = dec.decode(new Uint8Array(cd.buffer, cd.byteOffset + p + 46, nl));
+    out.set(name, { method: cd.getUint16(p + 10, true), csize: cd.getUint32(p + 20, true), usize: cd.getUint32(p + 24, true), lho: cd.getUint32(p + 42, true) });
+    p += 46 + nl + xl + cl;
+  }
+  return out;
+}
+async function zipEntry(file, ent) {
+  const lh = new DataView(await file.slice(ent.lho, ent.lho + 30).arrayBuffer());
+  const start = ent.lho + 30 + lh.getUint16(26, true) + lh.getUint16(28, true);
+  const raw = file.slice(start, start + ent.csize);
+  if (ent.method === 0) return raw;
+  if (ent.method === 8) return await new Response(raw.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
+  throw new Error('Kiểu nén trong zip chưa hỗ trợ');
+}
+const normName = s => (s || '').normalize('NFC').trim().toLowerCase();
+const IMPORT_STATUS = { selected: 'pick', rejected: 'drop', pending: 'maybe' };
+async function readBackups(files) {
+  const items = [];
+  for (const file of files) {
+    if (/\.json$/i.test(file.name)) {
+      for (const p of JSON.parse(await file.text()).profiles || []) items.push({ p, src: null });
+      continue;
+    }
+    const idx = await zipIndex(file);
+    const jn = [...idx.keys()].find(n => /(^|\/)profiles_backup\.json$/.test(n));
+    if (!jn) throw new Error(`Trong ${file.name} không có profiles_backup.json`);
+    const data = JSON.parse(await (await zipEntry(file, idx.get(jn))).text());
+    for (const p of data.profiles || []) items.push({ p, src: { file, idx } });
+  }
+  return items;
+}
+const pickScans = it => {
+  const scans = (it.p.scans3D || []).filter(s => it.src?.idx.has(s.zipFile));
+  const ply = scans.filter(s => /ply$/i.test(s.ext || s.fileName));
+  return ply.length ? ply : scans;
+};
+async function importBackups(files) {
+  if (Sync.readOnly || !files.length) return;
+  let items;
+  try { items = await readBackups(files); } catch (e) { return toast(e.message); }
+  const have = new Set(cases.flatMap(c => [c.importId, normName(c.name)]));
+  const fresh = [], dup = [];
+  for (const it of items) (have.has(it.p.id) || have.has(normName(it.p.name)) ? dup.push(it) : (have.add(normName(it.p.name)), fresh.push(it)));
+  if (!fresh.length) return toast(`Cả ${items.length} hồ sơ đều đã có trên web`);
+  const nScans = fresh.reduce((s, it) => s + pickScans(it).length, 0);
+  const mb = Math.max(1, Math.round(fresh.reduce((s, it) => s + pickScans(it).reduce((a, sc) => a + (it.src.idx.get(sc.zipFile)?.usize || 0), 0), 0) / 1048576));
+  const d = document.createElement('div'); d.className = 'dlg-back';
+  d.innerHTML = `<div class="dlg" style="max-width:460px">
+    <p><b>Tìm thấy ${fresh.length} hồ sơ mới</b> (tên, lựa chọn, ghi chú, link Medit, ảnh).${dup.length ? `<br><span class="sub">Bỏ qua ${dup.length} hồ sơ đã có trên web: ${dup.map(x => esc(x.p.name)).join(', ')}</span>` : ''}</p>
+    ${nScans ? `<label style="display:flex;gap:8px;align-items:flex-start;margin-bottom:14px"><input type="checkbox" id="imp3d" checked style="margin-top:4px">
+      <span>Nhập cả mẫu 3D có trong file (hàm trên + hàm dưới, bản .ply có màu, tổng khoảng ${mb} MB)<br><span class="sub">Sẽ tải dần lên Drive, mất vài phút. Bỏ chọn nếu bạn muốn tự thêm 3D sau.</span></span></label>` : ''}
+    <div class="row"><button class="btn" data-a="0">Hủy</button><button class="btn primary" data-a="1">Nhập ${fresh.length} hồ sơ</button></div></div>`;
+  document.body.appendChild(d);
+  const ok = await new Promise(res => d.onclick = e => { const b = e.target.closest('[data-a]'); if (b) res(b.dataset.a === '1'); });
+  const with3d = !!$('#imp3d', d)?.checked;
+  if (!ok) return d.remove();
+  const box = $('.dlg', d);
+  let n = 0;
+  for (const it of fresh) {
+    const p = it.p;
+    box.innerHTML = `<p><b>Đang nhập ${++n}/${fresh.length}:</b> ${esc(p.name)}</p><div class="sub">Đừng đóng trang.</div>`;
+    const c = { id: uid(), importId: p.id, name: p.name || '', status: IMPORT_STATUS[p.status] ?? null, note: p.note || '', link: p.meditUrl || '',
+      images: [], models: [], createdAt: p.createdAt || Date.now() };
+    for (const ph of p.photos || []) {
+      const src = ph.dataUrl || ph.url; if (!src?.startsWith('data:image')) continue;
+      const blob = await (await fetch(src)).blob(), id = uid(), key = 'i_' + id;
+      await Store.putBlob(key, blob); c.images.push({ id, key, name: `anh-${id}.${(blob.type.split('/')[1] || 'png')}`, addedAt: Date.now() });
+    }
+    const scans = with3d ? pickScans(it) : [];
+    if (scans.length) {
+      const z = new JSZip();
+      for (const s of scans) z.file(s.fileName || s.zipFile.split('/').pop(), await zipEntry(it.src.file, it.src.idx.get(s.zipFile)));
+      const blob = await z.generateAsync({ type: 'blob', compression: 'STORE' });
+      const id = uid(), key = 'm_' + id;
+      await Store.putBlob(key, blob);
+      const m = { id, name: `${p.name || 'mau'}.zip`, size: blob.size, key, rot: null, entries: await listZip(blob), exclude: [], extras: [], note: '', addedAt: Date.now() };
+      setLayers(m); c.models.push(m);
+    }
+    c.updatedAt = Date.now();
+    await Store.putCase(c); cases.push(c);
+  }
+  cases.sort((a, b) => a.createdAt - b.createdAt);
+  d.remove(); renderList(); Sync.schedule();
+  toast(`Đã nhập ${fresh.length} hồ sơ${Sync.token ? '. Đang tải lên Drive…' : '. Bấm “Kết nối Google Drive” để đưa lên Drive'}`);
+}
+$('#importBtn').onclick = () => { const f = $('#fileImport'); f.value = ''; f.onchange = () => importBackups([...f.files]); f.click(); };
+
 renderList(); renderDetail(); renderSyncBar();
 window.__app = { add3dFiles, addImageFiles, openCase, Sync, Store, get cases() { return cases; } };
 </script>
 </body>
 </html>
-
